@@ -76,3 +76,10 @@ def test_filename_helpers():
     assert is_config_file(Path("/repo/app/config.py"))
     assert is_config_file(Path("/repo/app/application.yml"))
     assert not is_config_file(Path("/repo/clean.py"))
+
+def test_env_assignment_ignores_python_code():
+    assert env_assignment_value("SLACK_TOKEN = re.compile(r'x')") is None
+    assert env_assignment_value("_SECRET_NAME = re.compile(r'TOKEN')") is None
+    assert env_assignment_value("SECRET_TYPES = frozenset({") is None
+    assert env_assignment_value("def redact_secret(value: str, keep: int = 4) -> str:") is None
+

@@ -92,7 +92,11 @@ def is_config_file(path: Path) -> bool:
 
 
 def env_assignment_value(line: str) -> str | None:
-    """Return the assigned value if this looks like a SECRET/PASSWORD/API_KEY/TOKEN line."""
+    """Return the assigned value if this looks like a SECRET/PASSWORD/API_KEY/TOKEN line.
+
+    Ignores Python/code assignments (spaced `=`, function calls, constructors) so
+    detector source and normal application code do not false-positive as dotenv secrets.
+    """
     stripped = line.strip()
     if not stripped or stripped.startswith("#"):
         return None
@@ -100,10 +104,16 @@ def env_assignment_value(line: str) -> str | None:
         stripped = stripped[7:].lstrip()
     if "=" not in stripped:
         return None
-    key, _, value = stripped.partition("=")
+    # Dotenv-style keys are a single identifier with no spaces around `=`.
+    # `NAME = expr` and `def foo(x=1)` are code, not env files.
+    key, sep, value = stripped.partition("=")
+    if sep != "=" or key.endswith(" ") or value.startswith(" "):
+        return None
     key = key.strip().strip('"').strip("'")
     value = value.strip()
-    if not key or not _SECRET_NAME.search(key):
+    if not key or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        return None
+    if not _SECRET_NAME.search(key):
         return None
     if value.startswith("#"):
         return None
@@ -114,6 +124,9 @@ def env_assignment_value(line: str) -> str | None:
     ):
         value = value[1:-1]
     if not value:
+        return None
+    # Credential literals, not code expressions.
+    if "(" in value or value.startswith(("[", "{", "re.", "froz")):
         return None
     return value
 
