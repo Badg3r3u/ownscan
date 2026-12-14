@@ -44,7 +44,7 @@ def _input_file(path: Path) -> Iterator[None]:
 
 def load_assets(path: Path) -> list[AssetInfo]:
     with _input_file(path):
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         if isinstance(data, dict):
             rows = require_list(data.get("assets", []), "assets file 'assets'")
         else:
@@ -65,7 +65,7 @@ def load_enrichment(
     if enrichment_path:
         with _input_file(enrichment_path):
             data = require_object(
-                json.loads(enrichment_path.read_text(encoding="utf-8")), "enrichment file"
+                json.loads(enrichment_path.read_text(encoding="utf-8-sig")), "enrichment file"
             )
             for cve, row in data.items():
                 if cve.startswith("_"):  # e.g. "_comment" labels in fixtures
@@ -79,7 +79,7 @@ def load_enrichment(
     if kev_path:
         with _input_file(kev_path):
             catalog = require_object(
-                json.loads(kev_path.read_text(encoding="utf-8")), "KEV catalog"
+                json.loads(kev_path.read_text(encoding="utf-8-sig")), "KEV catalog"
             )
             entries = require_list(catalog.get("vulnerabilities", []), "KEV catalog 'vulnerabilities'")
             for n, entry in enumerate(entries, 1):
@@ -119,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         for source, parse in PARSERS.items():
             for path in getattr(args, source):
                 with _input_file(path):
-                    findings.extend(parse(path.read_text(encoding="utf-8")))
+                    findings.extend(parse(path.read_text(encoding="utf-8-sig")))
         assets = load_assets(args.assets)
         enrichment = load_enrichment(args.enrichment, args.kev)
     except INPUT_ERRORS as exc:

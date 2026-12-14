@@ -117,6 +117,14 @@ def parse_ownscan_json(text: str) -> list[RawFinding]:
 def _csv_rows(text: str):
     """Yield (line_no, row) and turn csv/shape problems into InputError."""
     reader = csv.DictReader(io.StringIO(text))
+    try:
+        header = reader.fieldnames
+    except csv.Error as exc:
+        raise InputError(f"invalid CSV header: {exc}") from exc
+    if header is None:
+        raise InputError("invalid CSV: file is empty (no header row)")
+    if "cve" not in {(h or "").strip().lower() for h in header}:
+        raise InputError("invalid CSV: no 'cve' column in the header")
     while True:
         try:
             raw = next(reader)

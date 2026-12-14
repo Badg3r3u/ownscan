@@ -681,3 +681,42 @@ def test_authorized_absent_defaults_to_not_authorized(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["items"] == []  # not authorized, so the finding is dropped
     assert "a" in out["notes"]
+
+
+# --- BOM handling and CSV header check ---------------------------------------
+
+
+def test_bom_csv_parses(tmp_path, capsys):
+    f = _write(tmp_path, "f.csv", "\ufeffcve,asset,cvss\nCVE-2099-0001,a,5.0\n")
+    assert _cli(tmp_path, "--csv", str(f)) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [i["cve"] for i in out["items"]] == ["CVE-2099-0001"]
+    assert out["items"][0]["cvss"] == 5.0
+
+
+def test_bom_json_and_xml_parse(tmp_path, capsys):
+    j = _write(tmp_path, "o.json", "\ufeff" + '[{"cve": "CVE-2099-0001", "asset": "a", "cvss": 5.0}]')
+    assert _cli(tmp_path, "--ownscan", str(j)) == 0
+    capsys.readouterr()
+    x = _write(tmp_path, "n.nessus", "\ufeff" + _nessus("<cvss3_base_score>9.4</cvss3_base_score>"))
+    assert _cli(tmp_path, "--nessus", str(x)) == 0
+    capsys.readouterr()
+    a = _write(tmp_path, "b.json", "\ufeff" + '[{"id": "a", "authorized": true}]')
+    assert main(["--assets", str(a)]) == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["host,cvss\na,5.0\n", "\ufeffhost,cvss\na,5.0\n", "", "cve id,asset\nCVE-2099-0001,a\n"],
+    ids=["no-cve-column", "bom-no-cve-column", "empty-file", "wrong-column-name"],
+)
+def test_csv_without_cve_column_exits_2(tmp_path, capsys, body):
+    f = _write(tmp_path, "f.csv", body)
+    err = _assert_clean_exit_2(_cli(tmp_path, "--csv", str(f)), capsys, "CSV")
+    assert "f.csv" in err
+
+
+def test_csv_header_only_with_cve_column_is_fine(tmp_path, capsys):
+    f = _write(tmp_path, "f.csv", "cve,asset,cvss\n")
+    assert _cli(tmp_path, "--csv", str(f)) == 0
+    assert json.loads(capsys.readouterr().out)["items"] == []
