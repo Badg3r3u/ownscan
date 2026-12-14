@@ -1,0 +1,15 @@
+<?xml version="1.0" ?>
+<!-- FIXTURE: example Nessus v2 export, made-up scores -->
+<NessusClientData_v2><Report name="fixture">
+  <ReportHost name="203.0.113.10">
+    <ReportItem port="443" pluginID="1" pluginName="Fixture A"><cve>CVE-2024-3400</cve><cvss3_base_score>9.8</cvss3_base_score></ReportItem>
+    <ReportItem port="443" pluginID="2" pluginName="Fixture B"><cve>CVE-2023-4966</cve><cvss_base_score>7.0</cvss_base_score><cvss3_base_score>9.4</cvss3_base_score></ReportItem>
+  </ReportHost>
+  <ReportHost name="web1.example">
+    <ReportItem port="80" pluginID="3" pluginName="Fixture C"><cve>CVE-2099-0001</cve><cvss3_base_score>7.5</cvss3_base_score></ReportItem>
+    <ReportItem port="0" pluginID="4" pluginName="No CVE here"><cvss3_base_score>5.0</cvss3_base_score></ReportItem>
+  </ReportHost>
+  <ReportHost name="thirdparty.example">
+    <ReportItem port="443" pluginID="5" pluginName="Fixture D"><cve>CVE-2024-3400</cve><cvss3_base_score>9.8</cvss3_base_score></ReportItem>
+  </ReportHost>
+</Report></NessusClientData_v2>

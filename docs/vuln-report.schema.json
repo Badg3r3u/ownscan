@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "shield-vuln report.vuln",
+  "type": "object",
+  "required": [
+    "msg_id",
+    "reply_to",
+    "from",
+    "type",
+    "items",
+    "recommended_next",
+    "notes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "msg_id": {
+      "type": "string"
+    },
+    "reply_to": {
+      "type": "string"
+    },
+    "from": {
+      "const": "shield-vuln"
+    },
+    "type": {
+      "const": "report.vuln"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "cve",
+          "asset",
+          "assets",
+          "cvss",
+          "epss",
+          "kev",
+          "priority",
+          "remediation",
+          "due_days",
+          "sources",
+          "epss_weight_applied"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "cve": {
+            "type": "string",
+            "pattern": "^CVE-\\d{4}-\\d{4,}$"
+          },
+          "asset": {
+            "type": "string",
+            "description": "Highest-scoring asset for this CVE (kept for single-asset consumers)."
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true,
+            "minItems": 1,
+            "description": "Merged, de-duplicated assets across all sources."
+          },
+          "cvss": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 10,
+            "description": "Highest CVSS reported by any source."
+          },
+          "epss": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "kev": {
+            "type": "boolean"
+          },
+          "priority": {
+            "enum": [
+              "P1",
+              "P2",
+              "P3",
+              "P4"
+            ]
+          },
+          "score": {
+            "type": "number",
+            "description": "Raw priority score used to order items (see ownscan.triage.scoring)."
+          },
+          "remediation": {
+            "type": "string"
+          },
+          "due_days": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "nessus",
+                "openvas",
+                "ownscan",
+                "csv"
+              ]
+            },
+            "uniqueItems": true,
+            "minItems": 1,
+            "description": "Every scan source that reported this CVE."
+          },
+          "epss_weight_applied": {
+            "type": "boolean",
+            "description": "True when the heavy EPSS multiplier was used (kev false, internet-facing asset, EPSS known)."
+          }
+        }
+      }
+    },
+    "recommended_next": {
+      "enum": [
+        "soar",
+        "ir",
+        "none"
+      ]
+    },
+    "notes": {
+      "type": "string"
+    }
+  }
+}

@@ -28,6 +28,7 @@ dev = ["pytest>=7.4"]
 
 [project.scripts]
 ownscan = "ownscan.cli:main"
+ownscan-triage = "ownscan.triage.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

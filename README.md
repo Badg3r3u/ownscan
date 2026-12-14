@@ -91,6 +91,48 @@ Exact line numbers and redaction widths may differ slightly; the shape is `path:
 
 `--json` emits a list of objects with `path`, `line`, `type`, and `snippet`.
 
+## Triage: dedupe and prioritize vulnerability findings
+
+`ownscan-triage` (or `python -m ownscan.triage`) is a **passive** triage step for vulnerability scan exports. It reads local files only: no network access, no scanning, and no exploit code. It takes findings from several sources, collapses duplicates, scores them, and prints a `report.vuln` JSON document.
+
+```bash
+ownscan-triage \
+  --nessus scan.nessus --openvas report.xml --ownscan ownscan.json --csv extra.csv \
+  --assets assets.json --enrichment enrichment.json [--kev known_exploited_vulnerabilities.json] \
+  --msg-id MSG --reply-to PARENT
+```
+
+Inputs (each source is normalized to `cve, asset, cvss, source`):
+
+- `--nessus` Nessus v2 `.nessus` XML (CVSS v3 preferred over v2)
+- `--openvas` OpenVAS / GVM report XML
+- `--ownscan` JSON list of `{"cve", "asset", "cvss"}` (or `{"findings": [...]}`)
+- `--csv` columns `cve`, `asset`/`host`/`ip`, `cvss`
+- `--assets` the **authorized** asset list: `{"id", "aliases", "authorized", "criticality": low|medium|high|critical, "internet_facing" (or "exposure": "internet"), "owner"}`. Findings on assets that are missing from the list or not explicitly `"authorized": true` are dropped and named in `notes`.
+- `--enrichment` `{"CVE-...": {"epss": 0.0-1.0, "kev": bool}}`; `--kev` accepts CISA's KEV catalog JSON and sets `kev` true for each listed CVE.
+
+**Deduplication.** One row per CVE across all sources. `cvss` is the highest any source reported, `assets` is the merged list (hostnames and IP aliases from the asset list collapse to one asset), and `sources` lists every origin.
+
+**Scoring** (constants and docs live in `src/ownscan/triage/scoring.py`):
+
+```text
+score = 40 * cvss/10
+      + 30 * epss * M
+      + 30 if kev
+      + criticality (low 0, medium 5, high 10, critical 15)
+      +  5 if internet-facing
+
+M = 2.5 if (not kev AND internet-facing AND epss known) else 1.0
+P1 >= 75, P2 >= 55, P3 >= 35, else P4.  KEV is never below P2.
+due_days: P1 3, P2 14, P3 30, P4 90
+```
+
+`M = 2.5` is the EPSS-weighted path: a high-EPSS vulnerability with no KEV entry on an internet-facing asset outranks a low-EPSS KEV entry on a low-criticality internal asset. The row reports `epss_weight_applied: true` when it was used. When a CVE is on several assets, the row's `priority` and `asset` come from the highest-scoring one.
+
+**Output.** The shape is `{msg_id, reply_to, from: "shield-vuln", type: "report.vuln", items[], recommended_next: soar|ir|none, notes}`. Each item has `cve, asset, assets[], cvss, epss|null, kev, priority, score, remediation, due_days, sources[], epss_weight_applied`. See [docs/vuln-report.schema.json](docs/vuln-report.schema.json). `recommended_next` is `ir` when a KEV item sits on an internet-facing asset, otherwise `soar` if anything is P1/P2, otherwise `none`.
+
+Fixtures in `fixtures/triage/` use made-up scores and are for tests only.
+
 ## Limitations
 
 - **Local files only.** There is no remote scan, no git-history crawl, and no cloud API check.
