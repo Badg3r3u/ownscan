@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 
@@ -9,6 +10,40 @@ CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 
 CRITICALITIES = ("low", "medium", "high", "critical")
 INTERNET_EXPOSURES = frozenset({"internet", "external", "public"})
+
+
+class InputError(ValueError):
+    """Malformed or invalid input data. The CLI reports it and exits 2."""
+
+
+def require_bool(value: object, where: str) -> bool:
+    """Accept only a real JSON boolean; "false", 0, 1, null, etc. are rejected."""
+    if not isinstance(value, bool):
+        raise InputError(f"{where}: expected true or false (a JSON boolean), got {value!r}")
+    return value
+
+
+def validate_epss(value: object, where: str) -> float | None:
+    """EPSS is a probability: None (unknown) or a finite real number in [0, 1]."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InputError(f"{where}: epss must be a number between 0 and 1, got {value!r}")
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise InputError(f"{where}: epss must be a finite number between 0 and 1, got {value!r}")
+    return float(value)
+
+
+def require_object(value: object, where: str) -> dict:
+    if not isinstance(value, dict):
+        raise InputError(f"{where}: expected a JSON object, got {type(value).__name__}")
+    return value
+
+
+def require_list(value: object, where: str) -> list:
+    if not isinstance(value, list):
+        raise InputError(f"{where}: expected a JSON list, got {type(value).__name__}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -33,21 +68,29 @@ class AssetInfo:
     aliases: tuple[str, ...] = field(default_factory=tuple)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "AssetInfo":
+    def from_dict(cls, data: object) -> "AssetInfo":
+        data = require_object(data, "asset row")
+        asset_id = data.get("id")
+        if not isinstance(asset_id, str) or not asset_id.strip():
+            raise InputError(f"asset row: 'id' must be a non-empty string, got {asset_id!r}")
+        where = f"asset {asset_id!r}"
         criticality = str(data.get("criticality", "medium")).lower()
         if criticality not in CRITICALITIES:
-            raise ValueError(
-                f"asset {data.get('id')!r}: criticality must be one of {CRITICALITIES}"
-            )
+            raise InputError(f"{where}: criticality must be one of {CRITICALITIES}")
         exposure = str(data.get("exposure", "")).lower()
-        internet = bool(data.get("internet_facing", False)) or exposure in INTERNET_EXPOSURES
+        flag = (
+            require_bool(data["internet_facing"], f"{where}: internet_facing")
+            if "internet_facing" in data
+            else False
+        )
+        aliases = require_list(data.get("aliases", []), f"{where}: aliases")
         return cls(
-            id=str(data["id"]),
+            id=asset_id,
             authorized=data.get("authorized") is True,
             criticality=criticality,
-            internet_facing=internet,
+            internet_facing=flag or exposure in INTERNET_EXPOSURES,
             owner=data.get("owner"),
-            aliases=tuple(str(a) for a in data.get("aliases", ())),
+            aliases=tuple(str(a) for a in aliases),
         )
 
 

@@ -17,7 +17,14 @@ import io
 import json
 import xml.etree.ElementTree as ET
 
-from ownscan.triage.models import RawFinding, parse_cvss, split_cves
+from ownscan.triage.models import (
+    InputError,
+    RawFinding,
+    parse_cvss,
+    require_list,
+    require_object,
+    split_cves,
+)
 
 SOURCES = ("nessus", "openvas", "ownscan", "csv")
 
@@ -26,8 +33,11 @@ def _parse_xml(text: str) -> ET.Element:
     # Scan exports are untrusted input: refuse DTDs/entities (entity-expansion abuse).
     head = text.upper()
     if "<!DOCTYPE" in head or "<!ENTITY" in head:
-        raise ValueError("XML with DOCTYPE/ENTITY declarations is not accepted")
-    return ET.fromstring(text)
+        raise InputError("XML with DOCTYPE/ENTITY declarations is not accepted")
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise InputError(f"invalid XML: {exc}") from exc
 
 
 def _text(node: ET.Element | None) -> str:
@@ -77,9 +87,13 @@ def parse_openvas(text: str) -> list[RawFinding]:
 
 def parse_ownscan_json(text: str) -> list[RawFinding]:
     data = json.loads(text)
-    rows = data.get("findings", []) if isinstance(data, dict) else data
+    if isinstance(data, dict):
+        rows = require_list(data.get("findings", []), "ownscan JSON 'findings'")
+    else:
+        rows = require_list(data, "ownscan JSON top level")
     out: list[RawFinding] = []
-    for row in rows:
+    for n, row in enumerate(rows, 1):
+        row = require_object(row, f"ownscan JSON finding #{n}")
         asset = str(row.get("asset", "")).strip()
         if not asset:
             continue
@@ -88,10 +102,26 @@ def parse_ownscan_json(text: str) -> list[RawFinding]:
     return out
 
 
-def parse_csv(text: str) -> list[RawFinding]:
+def _csv_rows(text: str):
+    """Yield (line_no, row) and turn csv/shape problems into InputError."""
     reader = csv.DictReader(io.StringIO(text))
+    while True:
+        try:
+            raw = next(reader)
+        except StopIteration:
+            return
+        except csv.Error as exc:  # e.g. a field over csv.field_size_limit (131072 chars)
+            raise InputError(f"invalid CSV near line {reader.line_num}: {exc}") from exc
+        if None in raw:  # more cells than header columns: DictReader files them under None
+            raise InputError(
+                f"invalid CSV at line {reader.line_num}: row has more fields than the header"
+            )
+        yield reader.line_num, raw
+
+
+def parse_csv(text: str) -> list[RawFinding]:
     out: list[RawFinding] = []
-    for raw in reader:
+    for _, raw in _csv_rows(text):
         row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
         asset = row.get("asset") or row.get("host") or row.get("ip") or ""
         cvss = None

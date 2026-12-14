@@ -257,3 +257,199 @@ def test_cli_prints_report_json(capsys):
 
 def test_cli_bad_input_exits_2(capsys):
     assert main(["--assets", str(FX / "missing.json")]) == 2
+
+
+# --- blocker 1: EPSS validation -------------------------------------------
+
+
+def _write(tmp_path: Path, name: str, content: str | bytes) -> Path:
+    path = tmp_path / name
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _assert_clean_exit_2(code: int, capsys, needle: str = "") -> str:
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""  # no partial report
+    assert "Traceback" not in captured.err
+    assert captured.err.startswith("ownscan-triage: ")
+    assert needle in captured.err
+    return captured.err
+
+
+def _cli(tmp_path: Path, *extra: str) -> int:
+    assets = _write(tmp_path, "assets.json", json.dumps([{"id": "a", "authorized": True}]))
+    return main(["--assets", str(assets), *extra])
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ["5", "-1", "NaN", "Infinity", "-Infinity", '"0.5"', '"high"', "true", "[0.5]"],
+    ids=["epss=5", "epss=-1", "epss=NaN", "epss=inf", "epss=-inf", "epss=numeric-string",
+         "epss=word-string", "epss=bool", "epss=list"],
+)
+def test_epss_out_of_range_or_wrong_type_exits_2(tmp_path, capsys, literal):
+    # json.loads accepts the NaN/Infinity literals, so these really reach the validator.
+    enr = _write(tmp_path, "enr.json", '{"CVE-2099-1": {"epss": %s}}' % literal)
+    code = _cli(tmp_path, "--enrichment", str(enr))
+    _assert_clean_exit_2(code, capsys, "epss")
+
+
+@pytest.mark.parametrize("value", ["0", "0.0", "1", "1.0", "0.37", "null"])
+def test_epss_valid_values_accepted(tmp_path, value):
+    enr = _write(tmp_path, "enr.json", '{"CVE-2099-1": {"epss": %s}}' % value)
+    got = load_enrichment(enr, None)["CVE-2099-1"].epss
+    assert got is None or 0.0 <= got <= 1.0
+
+
+def test_enrichment_dataclass_validates_directly():
+    with pytest.raises(ValueError):
+        Enrichment(epss=float("nan"))
+    with pytest.raises(ValueError):
+        Enrichment(kev="false")  # type: ignore[arg-type]
+
+
+# --- blocker 2: booleans ----------------------------------------------------
+
+
+@pytest.mark.parametrize("literal", ['"false"', '"true"', '"no"', "0", "1", "null", "[]"])
+def test_kev_must_be_real_json_boolean(tmp_path, capsys, literal):
+    enr = _write(tmp_path, "enr.json", '{"CVE-2099-1": {"kev": %s}}' % literal)
+    code = _cli(tmp_path, "--enrichment", str(enr))
+    _assert_clean_exit_2(code, capsys, "kev")
+
+
+def test_kev_real_booleans_accepted(tmp_path):
+    enr = _write(tmp_path, "enr.json", '{"CVE-2099-1": {"kev": true}, "CVE-2099-2": {"kev": false}, "CVE-2099-3": {}}')
+    got = load_enrichment(enr, None)
+    assert got["CVE-2099-1"].kev is True
+    assert got["CVE-2099-2"].kev is False and got["CVE-2099-3"].kev is False
+
+
+@pytest.mark.parametrize("literal", ['"false"', '"true"', "0", "1", "null"])
+def test_internet_facing_must_be_real_json_boolean(tmp_path, capsys, literal):
+    assets = _write(
+        tmp_path, "assets.json",
+        '[{"id": "a", "authorized": true, "internet_facing": %s}]' % literal,
+    )
+    code = main(["--assets", str(assets)])
+    _assert_clean_exit_2(code, capsys, "internet_facing")
+
+
+def test_string_false_never_becomes_true():
+    with pytest.raises(ValueError):
+        AssetInfo.from_dict({"id": "x", "internet_facing": "false"})
+    assert AssetInfo.from_dict({"id": "x", "internet_facing": False}).internet_facing is False
+    assert AssetInfo.from_dict({"id": "x", "internet_facing": True}).internet_facing is True
+    assert AssetInfo.from_dict({"id": "x", "exposure": "internet"}).internet_facing is True
+
+
+def test_csv_has_no_boolean_columns():
+    # Documented: kev / internet_facing come only from JSON, so a CSV column named kev is ignored.
+    found = parse_csv("cve,asset,cvss,kev,internet_facing\nCVE-2099-0005,a,5.0,true,true\n")
+    assert found == [RawFinding("CVE-2099-0005", "a", 5.0, "csv")]
+
+
+# --- blocker 3: malformed input exits 2 with a clean message ---------------
+
+
+def test_csv_extra_columns_exits_2(tmp_path, capsys):
+    f = _write(tmp_path, "f.csv", "cve,asset,cvss\nCVE-2099-1,a,5.0,surplus\n")
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(f)), capsys, "more fields")
+
+
+def test_csv_field_over_131kb_exits_2(tmp_path, capsys):
+    f = _write(tmp_path, "f.csv", "cve,asset,cvss\nCVE-2099-1," + "x" * 140_000 + ",5.0\n")
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(f)), capsys, "field larger than")
+
+
+def test_csv_short_row_is_still_fine():
+    assert parse_csv("cve,asset,cvss\nCVE-2099-0001,a\n") == [RawFinding("CVE-2099-0001", "a", None, "csv")]
+
+
+@pytest.mark.parametrize("flag", ["--ownscan"])
+@pytest.mark.parametrize("body", ["null", '"text"', "42", '{"findings": null}', '{"findings": {}}'])
+def test_ownscan_json_wrong_shape_exits_2(tmp_path, capsys, flag, body):
+    f = _write(tmp_path, "o.json", body)
+    _assert_clean_exit_2(_cli(tmp_path, flag, str(f)), capsys, "expected a JSON list")
+
+
+@pytest.mark.parametrize("row", ["null", "7", '"str"', "[]"])
+def test_ownscan_json_rows_must_be_objects(tmp_path, capsys, row):
+    f = _write(tmp_path, "o.json", '[%s]' % row)
+    _assert_clean_exit_2(_cli(tmp_path, "--ownscan", str(f)), capsys, "expected a JSON object")
+
+
+@pytest.mark.parametrize("body", ["null", "[]", '"x"', "7"])
+def test_enrichment_top_level_must_be_object(tmp_path, capsys, body):
+    f = _write(tmp_path, "e.json", body)
+    _assert_clean_exit_2(_cli(tmp_path, "--enrichment", str(f)), capsys, "expected a JSON object")
+
+
+@pytest.mark.parametrize("row", ["null", "[]", "5", '"x"'])
+def test_enrichment_rows_must_be_objects(tmp_path, capsys, row):
+    f = _write(tmp_path, "e.json", '{"CVE-2099-1": %s}' % row)
+    _assert_clean_exit_2(_cli(tmp_path, "--enrichment", str(f)), capsys, "expected a JSON object")
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["null", "[]", '{"vulnerabilities": null}', '{"vulnerabilities": {}}', '{"vulnerabilities": [null]}',
+     '{"vulnerabilities": ["CVE-2099-1"]}'],
+)
+def test_kev_catalog_wrong_shape_exits_2(tmp_path, capsys, body):
+    f = _write(tmp_path, "k.json", body)
+    _assert_clean_exit_2(_cli(tmp_path, "--kev", str(f)), capsys, "expected a JSON")
+
+
+@pytest.mark.parametrize("body", ["null", '"x"', "7", '{"assets": null}', '{"assets": {}}'])
+def test_assets_top_level_wrong_shape_exits_2(tmp_path, capsys, body):
+    f = _write(tmp_path, "a.json", body)
+    _assert_clean_exit_2(main(["--assets", str(f)]), capsys, "expected a JSON list")
+
+
+@pytest.mark.parametrize(
+    "row, needle",
+    [("null", "asset row"), ("7", "asset row"), ('"a"', "asset row"), ("[]", "asset row"),
+     ("{}", "'id'"), ('{"id": 5}', "'id'"), ('{"id": "a", "aliases": "b"}', "aliases"),
+     ('{"id": "a", "criticality": "urgent"}', "criticality")],
+)
+def test_asset_rows_must_be_valid_objects(tmp_path, capsys, row, needle):
+    f = _write(tmp_path, "a.json", "[%s]" % row)
+    _assert_clean_exit_2(main(["--assets", str(f)]), capsys, needle)
+
+
+@pytest.mark.parametrize("flag", ["--nessus", "--openvas"])
+@pytest.mark.parametrize("body", ["<ReportHost><unclosed>", "", "not xml at all", "<a></b>"])
+def test_bad_xml_exits_2(tmp_path, capsys, flag, body):
+    f = _write(tmp_path, "x.xml", body)
+    _assert_clean_exit_2(_cli(tmp_path, flag, str(f)), capsys, "invalid XML")
+
+
+def test_xml_parse_error_is_a_valueerror_not_a_bare_parseerror():
+    with pytest.raises(ValueError, match="invalid XML"):
+        parse_nessus("<a>")
+
+
+def test_invalid_json_and_bad_encoding_exit_2(tmp_path, capsys):
+    f = _write(tmp_path, "o.json", "{not json")
+    _assert_clean_exit_2(_cli(tmp_path, "--ownscan", str(f)), capsys)
+    g = _write(tmp_path, "b.csv", b"cve,asset\n\xff\xfe,x\n")
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(g)), capsys)
+
+
+def test_deeply_nested_json_exits_2(tmp_path, capsys):
+    f = _write(tmp_path, "o.json", "[" * 100_000)
+    _assert_clean_exit_2(_cli(tmp_path, "--ownscan", str(f)), capsys)
+
+
+def test_error_message_names_the_file(tmp_path, capsys):
+    f = _write(tmp_path, "culprit.json", "null")
+    err = _assert_clean_exit_2(_cli(tmp_path, "--ownscan", str(f)), capsys)
+    assert "culprit.json" in err
+
+

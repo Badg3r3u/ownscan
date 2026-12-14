@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from ownscan.triage.models import AssetInfo, RawFinding
+from ownscan.triage.models import AssetInfo, RawFinding, require_bool, validate_epss
 from ownscan.triage.scoring import DUE_DAYS, Score, score_finding
 
 REPORT_FROM = "shield-vuln"
@@ -18,6 +18,10 @@ class Enrichment:
 
     epss: float | None = None
     kev: bool = False
+
+    def __post_init__(self) -> None:
+        validate_epss(self.epss, "Enrichment")
+        require_bool(self.kev, "Enrichment.kev")
 
 
 def _asset_index(assets: Iterable[AssetInfo]) -> dict[str, AssetInfo]:

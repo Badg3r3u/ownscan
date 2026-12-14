@@ -107,9 +107,13 @@ Inputs (each source is normalized to `cve, asset, cvss, source`):
 - `--nessus` Nessus v2 `.nessus` XML (CVSS v3 preferred over v2)
 - `--openvas` OpenVAS / GVM report XML
 - `--ownscan` JSON list of `{"cve", "asset", "cvss"}` (or `{"findings": [...]}`)
-- `--csv` columns `cve`, `asset`/`host`/`ip`, `cvss`
+- `--csv` columns `cve`, `asset`/`host`/`ip`, `cvss` (any other column, including `kev` or `internet_facing`, is ignored: CSV has **no boolean fields**; a row with more cells than the header is an error)
 - `--assets` the **authorized** asset list: `{"id", "aliases", "authorized", "criticality": low|medium|high|critical, "internet_facing" (or "exposure": "internet"), "owner"}`. Findings on assets that are missing from the list or not explicitly `"authorized": true` are dropped and named in `notes`.
 - `--enrichment` `{"CVE-...": {"epss": 0.0-1.0, "kev": bool}}`; `--kev` accepts CISA's KEV catalog JSON and sets `kev` true for each listed CVE.
+
+**Strict value rules.** `epss` must be `null`/absent or a JSON number from 0 to 1 (strings, `NaN`, `Infinity` and out-of-range values are rejected). `kev` and `internet_facing` must be real JSON booleans (`true`/`false`): the string `"false"`, `0`, `1` and `null` are rejected rather than guessed at. Every JSON input must have the documented shape (objects where objects are expected, lists where lists are expected).
+
+**Exit codes.** `0` report printed. `2` the input could not be used: missing/unreadable file, invalid JSON/XML/CSV or encoding, wrong shape, an invalid value (see above), a CSV field over 131072 characters, or a row with extra CSV columns. The message goes to stderr as `ownscan-triage: <file>: <reason>`, nothing is printed to stdout, and there is never a traceback for bad input.
 
 **Deduplication.** One row per CVE across all sources. `cvss` is the highest any source reported, `assets` is the merged list (hostnames and IP aliases from the asset list collapse to one asset), and `sources` lists every origin.
 

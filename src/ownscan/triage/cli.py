@@ -6,44 +6,88 @@ No network access: EPSS/KEV data comes from local JSON files you supply.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import sys
+import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
-from ownscan.triage.models import AssetInfo, RawFinding
+from ownscan.triage.models import (
+    AssetInfo,
+    InputError,
+    RawFinding,
+    require_bool,
+    require_list,
+    require_object,
+    validate_epss,
+)
 from ownscan.triage.parsers import PARSERS
 from ownscan.triage.pipeline import Enrichment, build_report
 
 
+# Everything bad input can raise. Anything else is a bug and should show a traceback.
+INPUT_ERRORS = (OSError, ValueError, csv.Error, ET.ParseError, RecursionError)
+
+
+@contextmanager
+def _input_file(path: Path) -> Iterator[None]:
+    """Re-raise input problems as InputError that names the offending file."""
+    try:
+        yield
+    except OSError:
+        raise  # already names the path
+    except INPUT_ERRORS as exc:
+        raise InputError(f"{path}: {exc or type(exc).__name__}") from exc
+
+
 def load_assets(path: Path) -> list[AssetInfo]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    rows = data.get("assets", []) if isinstance(data, dict) else data
-    return [AssetInfo.from_dict(row) for row in rows]
+    with _input_file(path):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            rows = require_list(data.get("assets", []), "assets file 'assets'")
+        else:
+            rows = require_list(data, "assets file top level")
+        return [AssetInfo.from_dict(row) for row in rows]
 
 
 def load_enrichment(
     enrichment_path: Path | None, kev_path: Path | None
 ) -> dict[str, Enrichment]:
     """enrichment JSON: {"CVE-...": {"epss": 0.42, "kev": false}}.
-    kev catalog JSON: CISA's {"vulnerabilities": [{"cveID": "CVE-..."}]}."""
+    kev catalog JSON: CISA's {"vulnerabilities": [{"cveID": "CVE-..."}]}.
+
+    `epss` must be null/absent or a real number in [0, 1] (not a string, NaN or inf).
+    `kev` must be absent or a real JSON boolean (true/false), never a string or 0/1.
+    """
     result: dict[str, Enrichment] = {}
     if enrichment_path:
-        data = json.loads(enrichment_path.read_text(encoding="utf-8"))
-        for cve, row in data.items():
-            if cve.startswith("_"):  # e.g. "_comment" labels in fixtures
-                continue
-            epss = row.get("epss")
-            result[cve.upper()] = Enrichment(
-                epss=float(epss) if epss is not None else None,
-                kev=bool(row.get("kev", False)),
+        with _input_file(enrichment_path):
+            data = require_object(
+                json.loads(enrichment_path.read_text(encoding="utf-8")), "enrichment file"
             )
+            for cve, row in data.items():
+                if cve.startswith("_"):  # e.g. "_comment" labels in fixtures
+                    continue
+                where = f"enrichment {cve!r}"
+                row = require_object(row, where)
+                result[cve.upper()] = Enrichment(
+                    epss=validate_epss(row.get("epss"), where),
+                    kev=require_bool(row["kev"], f"{where}: kev") if "kev" in row else False,
+                )
     if kev_path:
-        catalog = json.loads(kev_path.read_text(encoding="utf-8"))
-        for entry in catalog.get("vulnerabilities", []):
-            cve = str(entry.get("cveID", "")).upper()
-            if cve:
-                current = result.get(cve, Enrichment())
-                result[cve] = Enrichment(epss=current.epss, kev=True)
+        with _input_file(kev_path):
+            catalog = require_object(
+                json.loads(kev_path.read_text(encoding="utf-8")), "KEV catalog"
+            )
+            entries = require_list(catalog.get("vulnerabilities", []), "KEV catalog 'vulnerabilities'")
+            for n, entry in enumerate(entries, 1):
+                entry = require_object(entry, f"KEV catalog entry #{n}")
+                cve = str(entry.get("cveID", "")).upper()
+                if cve:
+                    current = result.get(cve, Enrichment())
+                    result[cve] = Enrichment(epss=current.epss, kev=True)
     return result
 
 
@@ -74,10 +118,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for source, parse in PARSERS.items():
             for path in getattr(args, source):
-                findings.extend(parse(path.read_text(encoding="utf-8")))
+                with _input_file(path):
+                    findings.extend(parse(path.read_text(encoding="utf-8")))
         assets = load_assets(args.assets)
         enrichment = load_enrichment(args.enrichment, args.kev)
-    except (OSError, ValueError, KeyError) as exc:
+    except INPUT_ERRORS as exc:
         print(f"ownscan-triage: {exc}", file=sys.stderr)
         return 2
     report = build_report(
