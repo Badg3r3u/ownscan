@@ -127,11 +127,15 @@ score = 40 * cvss/10
       +  5 if internet-facing
 
 M = 2.5 if (not kev AND internet-facing AND epss known) else 1.0
-P1 >= 75, P2 >= 55, P3 >= 35, else P4.  KEV is never below P2.
+score is capped at 100 (the raw sum can reach 135) and rounded to 2 decimals
+P1 >= 75, P2 >= 55, P3 >= 35, else P4, judged on that same rounded, capped score
+KEV is never below P2.
 due_days: P1 3, P2 14, P3 30, P4 90
 ```
 
 `M = 2.5` is the EPSS-weighted path: a high-EPSS vulnerability with no KEV entry on an internet-facing asset outranks a low-EPSS KEV entry on a low-criticality internal asset. The row reports `epss_weight_applied: true` when it was used. When a CVE is on several assets, the row's `priority` and `asset` come from the highest-scoring one.
+
+**Ordering.** `items` are sorted KEV first (always), then by `score` descending, then by CVE id. The label still follows the score, so an internet-facing non-KEV finding with very high EPSS can be labelled P1 yet be listed below a KEV finding labelled P2. Because scores are capped at 100, ties at 100 are broken by the same rule. A reported `score` of exactly 75.0 is always P1.
 
 **Output.** The shape is `{msg_id, reply_to, from: "shield-vuln", type: "report.vuln", items[], recommended_next: soar|ir|none, notes}`. Each item has `cve, asset, assets[], cvss, epss|null, kev, priority, score, remediation, due_days, sources[], epss_weight_applied`. See [docs/vuln-report.schema.json](docs/vuln-report.schema.json). `recommended_next` is `ir` when a KEV item sits on an internet-facing asset, otherwise `soar` if anything is P1/P2, otherwise `none`.
 

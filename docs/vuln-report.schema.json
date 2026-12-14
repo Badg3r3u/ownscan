@@ -91,7 +91,9 @@
           },
           "score": {
             "type": "number",
-            "description": "Raw priority score used to order items (see ownscan.triage.scoring)."
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Priority score, rounded to 2 decimals and capped at 100; priority is derived from this value. Items are ordered KEV first, then by score (see ownscan.triage.scoring)."
           },
           "remediation": {
             "type": "string"

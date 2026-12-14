@@ -12,6 +12,17 @@ Score (higher = fix sooner), all inputs are local data:
                                              internet-facing AND epss is known
                     = 1.0                    otherwise
 
+The reported score is capped at MAX_SCORE (100). The raw formula can reach 135, so
+capped scores can tie; ties and priority never use the unrounded value (see below).
+
+Ordering of findings in a report is separate from the score: KEV findings always
+sort ahead of non-KEV findings (see `sort_key`), then by score, then by CVE id.
+Priority labels still come from the score, so an internet-facing non-KEV finding
+with very high EPSS can be labelled P1 while sitting below a KEV finding labelled P2.
+
+Priority is computed from the same rounded, capped score that is reported
+(round(score, 2)), so a reported 75.0 is always P1.
+
 The heavy multiplier exists because KEV only lists vulnerabilities with
 confirmed exploitation. An internet-reachable host with a very high EPSS score
 and no KEV entry is still likely to be hit soon, so it should out-rank a KEV
@@ -46,6 +57,9 @@ P1_THRESHOLD = 75.0
 P2_THRESHOLD = 55.0
 P3_THRESHOLD = 35.0
 """score >= P1 -> P1, >= P2 -> P2, >= P3 -> P3, else P4."""
+
+MAX_SCORE = 100.0
+"""Upper bound of the reported score (the raw formula can exceed it, up to 135)."""
 
 KEV_MIN_PRIORITY = "P2"
 """A KEV entry is never ranked below this priority, whatever the score."""
@@ -96,4 +110,10 @@ def score_finding(
     total += KEV_POINTS if kev else 0.0
     total += CRITICALITY_POINTS[criticality]
     total += INTERNET_FACING_POINTS if internet_facing else 0.0
-    return Score(round(total, 2), priority_for(total, kev), weighted)
+    reported = min(round(total, 2), MAX_SCORE)
+    return Score(reported, priority_for(reported, kev), weighted)
+
+
+def sort_key(kev: bool, score: float, cve: str) -> tuple[int, float, str]:
+    """Report order: KEV first (always), then higher score, then CVE id."""
+    return (0 if kev else 1, -score, cve)

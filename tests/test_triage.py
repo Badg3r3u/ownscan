@@ -146,10 +146,10 @@ def test_heavy_multiplier_only_for_non_kev_internet_facing_with_epss():
 
 
 def test_formula_matches_documented_constants():
-    s = scoring.score_finding(8.0, 0.9, False, "low", True)
+    s = scoring.score_finding(6.0, 0.5, False, "low", True)  # raw 66.5, under the cap
     expected = (
-        scoring.CVSS_POINTS * 0.8
-        + scoring.EPSS_POINTS * 0.9 * scoring.EPSS_HEAVY_MULTIPLIER
+        scoring.CVSS_POINTS * 0.6
+        + scoring.EPSS_POINTS * 0.5 * scoring.EPSS_HEAVY_MULTIPLIER
         + scoring.CRITICALITY_POINTS["low"]
         + scoring.INTERNET_FACING_POINTS
     )
@@ -160,13 +160,15 @@ def test_formula_matches_documented_constants():
 def test_high_epss_non_kev_internet_facing_outranks_low_epss_kev_low_crit():
     hot = scoring.score_finding(7.5, 0.92, False, "low", True)
     cold_kev = scoring.score_finding(10.0, 0.02, True, "low", False)
-    assert hot.score > cold_kev.score
+    assert hot.score > cold_kev.score  # the EPSS weighting still drives score and priority
     assert hot.priority == "P1"
     assert cold_kev.priority == "P2"
 
     report = _report()
     order = [i["cve"] for i in report["items"]]
-    assert order.index("CVE-2099-0001") < order.index("CVE-2099-0002")
+    # ...but report order is KEV-first, so the KEV row is listed ahead of the hot non-KEV one.
+    assert order.index("CVE-2099-0002") < order.index("CVE-2099-0001")
+    assert _item(report, "CVE-2099-0001")["priority"] == "P1"
     assert _item(report, "CVE-2099-0001")["epss_weight_applied"] is True
     assert _item(report, "CVE-2099-0002")["epss_weight_applied"] is False
 
@@ -453,3 +455,62 @@ def test_error_message_names_the_file(tmp_path, capsys):
     assert "culprit.json" in err
 
 
+# --- warning: score cap, KEV ordering, rounded priority --------------------
+
+
+def test_score_is_capped_at_100():
+    top = scoring.score_finding(10.0, 1.0, False, "critical", True)  # raw 135
+    assert top.score == scoring.MAX_SCORE == 100.0
+    assert top.priority == "P1"
+    kev_top = scoring.score_finding(10.0, 1.0, True, "critical", True)  # raw 100 + ... = 100 cap
+    assert kev_top.score <= 100.0
+    for cvss in (0.0, 5.0, 10.0):
+        for epss in (None, 0.0, 0.5, 1.0):
+            for kev in (False, True):
+                for crit in scoring.CRITICALITY_POINTS:
+                    for net in (False, True):
+                        assert 0.0 <= scoring.score_finding(cvss, epss, kev, crit, net).score <= 100.0
+
+
+def test_kev_outranks_any_non_kev_in_report_order():
+    # Weakest possible KEV (cvss 0.1, low, internal) vs strongest possible non-KEV (capped 100).
+    assets = [
+        AssetInfo("kev-host", True, "low", False),
+        AssetInfo("hot-host", True, "critical", True),
+    ]
+    findings = [
+        RawFinding("CVE-2099-0100", "kev-host", 0.1, "csv"),
+        RawFinding("CVE-2099-0001", "hot-host", 10.0, "csv"),  # lower CVE id sorts first on ties
+    ]
+    enrichment = {"CVE-2099-0100": Enrichment(0.0, True), "CVE-2099-0001": Enrichment(1.0, False)}
+    report = build_report(findings, assets, enrichment, msg_id="m", reply_to="r")
+    order = [i["cve"] for i in report["items"]]
+    assert order == ["CVE-2099-0100", "CVE-2099-0001"]
+    assert _item(report, "CVE-2099-0001")["score"] == 100.0
+    assert _item(report, "CVE-2099-0001")["priority"] == "P1"  # label still follows score
+    assert _item(report, "CVE-2099-0100")["priority"] == "P2"
+
+
+def test_sort_key_orders_kev_then_score_then_cve():
+    rows = [(False, 99.0, "B"), (True, 1.0, "Z"), (False, 99.0, "A"), (True, 50.0, "Y")]
+    got = sorted(rows, key=lambda r: scoring.sort_key(*r))
+    assert got == [(True, 50.0, "Y"), (True, 1.0, "Z"), (False, 99.0, "A"), (False, 99.0, "B")]
+
+
+def test_priority_uses_rounded_reported_score_at_75_boundary():
+    # raw 74.9961 reports as 75.0 and must therefore be P1 (it used to come out P2).
+    s = scoring.score_finding(10.0, 0.99987, False, "medium", False)
+    assert s.score == 75.0
+    assert s.priority == "P1"
+    # raw 74.994 reports as 74.99: still P2.
+    s = scoring.score_finding(10.0, 0.9998, False, "medium", False)
+    assert s.score == 74.99
+    assert s.priority == "P2"
+
+
+@pytest.mark.parametrize("edge,label", [(55.0, "P2"), (35.0, "P3")])
+def test_priority_thresholds_use_rounded_score(edge, label):
+    # Build a raw total a hair under the threshold that rounds up onto it.
+    epss = (edge - 40.0 * 0.0 - 0.0041) / 30.0  # criticality low, cvss 0 -> total = edge - 0.0041
+    s = scoring.score_finding(0.0, epss, False, "low", False)
+    assert s.score == edge and s.priority == label

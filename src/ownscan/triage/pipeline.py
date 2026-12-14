@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from ownscan.triage.models import AssetInfo, RawFinding, require_bool, validate_epss
-from ownscan.triage.scoring import DUE_DAYS, Score, score_finding
+from ownscan.triage.scoring import DUE_DAYS, Score, score_finding, sort_key
 
 REPORT_FROM = "shield-vuln"
 REPORT_TYPE = "report.vuln"
@@ -130,7 +130,7 @@ def build_report(
         if info.epss is None:
             missing_epss.append(cve)
         items.append(_dedupe_item(cve, pairs, info))
-    items.sort(key=lambda i: (-i["score"], i["cve"]))
+    items.sort(key=lambda i: sort_key(i["kev"], i["score"], i["cve"]))
 
     notes = []
     if dropped:
