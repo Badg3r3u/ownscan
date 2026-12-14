@@ -160,15 +160,13 @@ def test_formula_matches_documented_constants():
 def test_high_epss_non_kev_internet_facing_outranks_low_epss_kev_low_crit():
     hot = scoring.score_finding(7.5, 0.92, False, "low", True)
     cold_kev = scoring.score_finding(10.0, 0.02, True, "low", False)
-    assert hot.score > cold_kev.score  # the EPSS weighting still drives score and priority
+    assert hot.score > cold_kev.score
     assert hot.priority == "P1"
     assert cold_kev.priority == "P2"
 
     report = _report()
     order = [i["cve"] for i in report["items"]]
-    # ...but report order is KEV-first, so the KEV row is listed ahead of the hot non-KEV one.
-    assert order.index("CVE-2099-0002") < order.index("CVE-2099-0001")
-    assert _item(report, "CVE-2099-0001")["priority"] == "P1"
+    assert order.index("CVE-2099-0001") < order.index("CVE-2099-0002")
     assert _item(report, "CVE-2099-0001")["epss_weight_applied"] is True
     assert _item(report, "CVE-2099-0002")["epss_weight_applied"] is False
 
@@ -472,29 +470,73 @@ def test_score_is_capped_at_100():
                         assert 0.0 <= scoring.score_finding(cvss, epss, kev, crit, net).score <= 100.0
 
 
-def test_kev_outranks_any_non_kev_in_report_order():
-    # Weakest possible KEV (cvss 0.1, low, internal) vs strongest possible non-KEV (capped 100).
+def _sorted_items(items):
+    return sorted(
+        items,
+        key=lambda i: scoring.sort_key(i["priority"], i["kev"], i["score"], i["cve"], i["asset"]),
+    )
+
+
+def test_p1_non_kev_sits_above_p2_kev_in_report_order():
+    # (a) Weakest possible KEV (cvss 0.1, low, internal -> P2) vs the strongest
+    # possible non-KEV (capped 100 -> P1): the higher priority wins.
     assets = [
         AssetInfo("kev-host", True, "low", False),
         AssetInfo("hot-host", True, "critical", True),
     ]
     findings = [
         RawFinding("CVE-2099-0100", "kev-host", 0.1, "csv"),
-        RawFinding("CVE-2099-0001", "hot-host", 10.0, "csv"),  # lower CVE id sorts first on ties
+        RawFinding("CVE-2099-0001", "hot-host", 10.0, "csv"),
     ]
     enrichment = {"CVE-2099-0100": Enrichment(0.0, True), "CVE-2099-0001": Enrichment(1.0, False)}
     report = build_report(findings, assets, enrichment, msg_id="m", reply_to="r")
-    order = [i["cve"] for i in report["items"]]
-    assert order == ["CVE-2099-0100", "CVE-2099-0001"]
-    assert _item(report, "CVE-2099-0001")["score"] == 100.0
-    assert _item(report, "CVE-2099-0001")["priority"] == "P1"  # label still follows score
+    assert _item(report, "CVE-2099-0001")["priority"] == "P1"
     assert _item(report, "CVE-2099-0100")["priority"] == "P2"
+    assert _item(report, "CVE-2099-0001")["score"] == 100.0
+    assert [i["cve"] for i in report["items"]] == ["CVE-2099-0001", "CVE-2099-0100"]
 
 
-def test_sort_key_orders_kev_then_score_then_cve():
-    rows = [(False, 99.0, "B"), (True, 1.0, "Z"), (False, 99.0, "A"), (True, 50.0, "Y")]
-    got = sorted(rows, key=lambda r: scoring.sort_key(*r))
-    assert got == [(True, 50.0, "Y"), (True, 1.0, "Z"), (False, 99.0, "A"), (False, 99.0, "B")]
+def test_within_same_priority_kev_with_lower_score_sits_above_higher_scoring_non_kev():
+    # (b) Both P2: KEV floor lifts the low-score KEV to P2; the non-KEV scores higher but is not KEV.
+    kev = scoring.score_finding(1.0, 0.0, True, "low", False)  # 34.0, floored to P2
+    non_kev = scoring.score_finding(9.0, 0.0, False, "critical", True)  # 56.0, P2
+    assert kev.priority == non_kev.priority == "P2"
+    assert kev.score < non_kev.score
+    items = [
+        {"priority": "P2", "kev": False, "score": non_kev.score, "cve": "CVE-2099-0001", "asset": "a"},
+        {"priority": "P2", "kev": True, "score": kev.score, "cve": "CVE-2099-0100", "asset": "z"},
+    ]
+    assert [i["cve"] for i in _sorted_items(items)] == ["CVE-2099-0100", "CVE-2099-0001"]
+
+
+def test_sort_ties_fall_through_to_cve_then_asset():
+    # (c) Same priority, same KEV flag, same score: CVE id, then asset id.
+    def row(cve, asset):
+        return {"priority": "P3", "kev": False, "score": 40.0, "cve": cve, "asset": asset}
+    items = [
+        row("CVE-2099-0002", "a"),
+        row("CVE-2099-0001", "z"),
+        row("CVE-2099-0001", "b"),
+        row("CVE-2099-0001", "a"),
+    ]
+    got = [(i["cve"], i["asset"]) for i in _sorted_items(items)]
+    assert got == [
+        ("CVE-2099-0001", "a"),
+        ("CVE-2099-0001", "b"),
+        ("CVE-2099-0001", "z"),
+        ("CVE-2099-0002", "a"),
+    ]
+
+
+def test_sort_key_priority_beats_kev_and_score():
+    rows = [
+        ("P2", True, 70.0, "K", "a"),
+        ("P1", False, 76.0, "N", "a"),
+        ("P2", False, 74.0, "M", "a"),
+        ("P3", True, 50.0, "L", "a"),
+    ]
+    got = [r[3] for r in sorted(rows, key=lambda r: scoring.sort_key(*r))]
+    assert got == ["N", "K", "M", "L"]
 
 
 def test_priority_uses_rounded_reported_score_at_75_boundary():

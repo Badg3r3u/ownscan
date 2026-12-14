@@ -15,10 +15,10 @@ Score (higher = fix sooner), all inputs are local data:
 The reported score is capped at MAX_SCORE (100). The raw formula can reach 135, so
 capped scores can tie; ties and priority never use the unrounded value (see below).
 
-Ordering of findings in a report is separate from the score: KEV findings always
-sort ahead of non-KEV findings (see `sort_key`), then by score, then by CVE id.
-Priority labels still come from the score, so an internet-facing non-KEV finding
-with very high EPSS can be labelled P1 while sitting below a KEV finding labelled P2.
+Report order (see `sort_key`): priority (P1 first), then KEV before non-KEV within
+the same priority, then higher score, then CVE id, then asset id. So a high-EPSS
+internet-facing non-KEV finding that lands in P1 sits above a low-EPSS KEV finding
+in P2. Within the same priority, KEV findings come first.
 
 Priority is computed from the same rounded, capped score that is reported
 (round(score, 2)), so a reported 75.0 is always P1.
@@ -114,6 +114,9 @@ def score_finding(
     return Score(reported, priority_for(reported, kev), weighted)
 
 
-def sort_key(kev: bool, score: float, cve: str) -> tuple[int, float, str]:
-    """Report order: KEV first (always), then higher score, then CVE id."""
-    return (0 if kev else 1, -score, cve)
+def sort_key(
+    priority: str, kev: bool, score: float, cve: str, asset: str = ""
+) -> tuple[int, int, float, str, str]:
+    """Report order: priority (P1 first), then KEV before non-KEV, then higher
+    score, then CVE id, then asset id."""
+    return (_RANK[priority], 0 if kev else 1, -score, cve, asset)

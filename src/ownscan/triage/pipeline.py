@@ -130,7 +130,7 @@ def build_report(
         if info.epss is None:
             missing_epss.append(cve)
         items.append(_dedupe_item(cve, pairs, info))
-    items.sort(key=lambda i: sort_key(i["kev"], i["score"], i["cve"]))
+    items.sort(key=lambda i: sort_key(i["priority"], i["kev"], i["score"], i["cve"], i["asset"]))
 
     notes = []
     if dropped:
