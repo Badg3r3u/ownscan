@@ -34,7 +34,7 @@ def validate_epss(value: object, where: str) -> float | None:
     return float(value)
 
 
-_NUMBER_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_NUMBER_RE = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 
 
 def validate_cvss_number(value: object, where: str) -> float | None:
@@ -51,7 +51,7 @@ def validate_cvss_number(value: object, where: str) -> float | None:
 def parse_cvss_text(value: str | None, where: str) -> float | None:
     """CSV/XML CVSS: empty/absent is unknown; otherwise a plain decimal literal in [0, 10].
 
-    Strict: no 'nan'/'inf', no hex, no underscores, no thousands separators.
+    Strict: plain decimals only; no sign, no exponent, no 'nan'/'inf', no hex, no underscores.
     """
     text = (value or "").strip()
     if not text:

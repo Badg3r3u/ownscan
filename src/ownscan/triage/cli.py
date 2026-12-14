@@ -121,12 +121,14 @@ def main(argv: list[str] | None = None) -> int:
                 with _input_file(path):
                     parsed = parse(path.read_text(encoding="utf-8-sig"))
                     findings.extend(parsed)
-                    skipped = getattr(parsed, "skipped_logs", 0)
-                    if skipped:
-                        print(
-                            f"ownscan-triage: {path}: {skipped} log-level results skipped",
-                            file=sys.stderr,
-                        )
+                    for attr, label in (
+                        ("skipped_no_cve", "results without a CVE skipped"),
+                        ("skipped_false_positive", "false-positive results skipped"),
+                        ("without_severity", "results without a severity"),
+                    ):
+                        count = getattr(parsed, attr, 0)
+                        if count:
+                            print(f"ownscan-triage: {path}: {count} {label}", file=sys.stderr)
         assets = load_assets(args.assets)
         enrichment = load_enrichment(args.enrichment, args.kev)
     except INPUT_ERRORS as exc:

@@ -585,7 +585,7 @@ def test_ownscan_json_cvss_absent_is_null():
 
 @pytest.mark.parametrize(
     "cell",
-    ["high", "nan", "inf", "-inf", "Infinity", "11", "-5", "10.1", "true", "9,8", "1_0", "0x5", "9.8.1"],
+    ["high", "nan", "inf", "-inf", "Infinity", "11", "-5", "10.1", "true", "9,8", "1_0", "0x5", "9.8.1", "1e1", "9.8E+0", "+9", "-5", "+0.5"],
 )
 def test_csv_cvss_invalid_exits_2(tmp_path, capsys, cell):
     f = _write(tmp_path, "f.csv", 'cve,asset,cvss\nCVE-2099-0001,a,"%s"\n' % cell)
@@ -594,7 +594,7 @@ def test_csv_cvss_invalid_exits_2(tmp_path, capsys, cell):
 
 @pytest.mark.parametrize(
     "cell,expected",
-    [("9.8", 9.8), ("7", 7.0), ("0", 0.0), ("10", 10.0), ("10.0", 10.0), (".5", 0.5), ("1e1", 10.0), ("", None)],
+    [("9.8", 9.8), ("7", 7.0), ("0", 0.0), ("10", 10.0), ("10.0", 10.0), (".5", 0.5), ("7.", 7.0), (" 9.8 ", 9.8), ("", None)],
 )
 def test_csv_cvss_numeric_literal_parsed_strictly(cell, expected):
     found = parse_csv('cve,asset,cvss\nCVE-2099-0001,a,"%s"\n' % cell)
@@ -645,7 +645,7 @@ def test_nessus_cvss_valid_and_fallback():
     assert parse_nessus(_nessus(""))[0].cvss is None
 
 
-@pytest.mark.parametrize("bad", ["high", "nan", "inf", "-inf", "11", "-5", "-2", "-0.5", "true"])
+@pytest.mark.parametrize("bad", ["high", "nan", "inf", "-inf", "11", "-5", "-0.5", "true", "1e1", "+9"])
 def test_openvas_cvss_invalid_exits_2(tmp_path, capsys, bad):
     f = _write(tmp_path, "o.xml", _openvas(bad))
     _assert_clean_exit_2(_cli(tmp_path, "--openvas", str(f)), capsys, "cvss")
@@ -751,53 +751,114 @@ def test_csv_invalid_v3_exits_2_without_fallback(tmp_path, capsys, bad):
     _assert_clean_exit_2(_cli(tmp_path, "--csv", str(g)), capsys, "cvss")
 
 
-# --- OpenVAS log-level results are skipped -----------------------------------
+# --- OpenVAS special results -------------------------------------------------
 
 
 def _openvas_result(host: str, cve: str, severity: str, threat: str | None = None) -> str:
     threat_xml = "" if threat is None else "<threat>%s</threat>" % threat
+    cve_xml = "" if not cve else '<nvt><refs><ref type="cve" id="%s"/></refs></nvt>' % cve
+    if not cve:
+        cve_xml = "<nvt><refs/></nvt>"
     return (
-        "<result><host>%s</host><severity>%s</severity>%s"
-        '<nvt><refs><ref type="cve" id="%s"/></refs></nvt></result>' % (host, severity, threat_xml, cve)
+        "<result><host>%s</host><severity>%s</severity>%s%s</result>"
+        % (host, severity, threat_xml, cve_xml)
     )
 
 
-def test_openvas_log_level_results_are_skipped_and_counted(tmp_path, capsys):
-    body = "<report><results>" + "".join([
-        _openvas_result("a", "CVE-2099-0001", "9.1", "High"),
-        _openvas_result("a", "CVE-2099-0002", "0.0", "Log"),  # threat Log
-        _openvas_result("a", "CVE-2099-0003", "-1"),  # severity -1
-        _openvas_result("a", "CVE-2099-0004", "-1.0", "log"),  # both
-        _openvas_result("a", "CVE-2099-0005", "5.0", "Medium"),
-        _openvas_result("a", "CVE-2099-0006", "0.0", "LOG"),
-    ]) + "</results></report>"
-    found = parse_openvas(body)
-    assert [(f.cve, f.cvss) for f in found] == [("CVE-2099-0001", 9.1), ("CVE-2099-0005", 5.0)]
-    assert found.skipped_logs == 4
+def _openvas_doc(*results: str) -> str:
+    return "<report><results>" + "".join(results) + "</results></report>"
 
+
+def test_openvas_os_detection_row_without_cve_is_skipped_and_counted(tmp_path, capsys):
+    # OS Detection: no CVE, severity -1.0, threat Log. Skipped before CVSS is parsed.
+    body = _openvas_doc(
+        _openvas_result("a", "CVE-2099-0001", "9.1", "High"),
+        _openvas_result("a", "", "-1.0", "Log"),
+        _openvas_result("a", "", "0.0", "Log"),
+    )
+    found = parse_openvas(body)
+    assert [(f.cve, f.cvss) for f in found] == [("CVE-2099-0001", 9.1)]
+    assert found.skipped_no_cve == 2
     f = _write(tmp_path, "o.xml", body)
     assert _cli(tmp_path, "--openvas", str(f)) == 0
     captured = capsys.readouterr()
-    assert captured.err.strip() == "ownscan-triage: %s: 4 log-level results skipped" % f
-    assert [i["cve"] for i in json.loads(captured.out)["items"]] == ["CVE-2099-0001", "CVE-2099-0005"]
+    assert captured.err.strip() == "ownscan-triage: %s: 2 results without a CVE skipped" % f
+    assert [i["cve"] for i in json.loads(captured.out)["items"]] == ["CVE-2099-0001"]
 
 
-def test_openvas_no_log_results_prints_no_note(tmp_path, capsys):
+def test_openvas_log_threat_row_with_kev_cve_is_kept_with_null_cvss(tmp_path, capsys):
+    body = _openvas_doc(_openvas_result("vpn.example", "CVE-2024-3400", "0.0", "Log"))
+    found = parse_openvas(body)
+    assert [(f.cve, f.cvss) for f in found] == [("CVE-2024-3400", None)]
+    assert found.without_severity == 1
+    f = _write(tmp_path, "o.xml", body)
+    code = main([
+        "--openvas", str(f),
+        "--assets", str(FX / "assets.json"),
+        "--enrichment", str(FX / "enrichment.json"),
+    ])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "1 results without a severity" in captured.err
+    item = json.loads(captured.out)["items"][0]
+    assert item["cve"] == "CVE-2024-3400" and item["kev"] is True
+    assert item["cvss"] is None
+    assert item["priority"] in {"P1", "P2"}
+
+
+@pytest.mark.parametrize("severity,threat", [("-99", None), ("-99.0", None), ("-3.0", None), ("-2.0", None), ("0.0", "Debug"), ("0.0", "Error")])
+def test_openvas_missing_debug_error_severity_becomes_null_and_is_kept(severity, threat):
+    found = parse_openvas(_openvas_doc(_openvas_result("a", "CVE-2099-0001", severity, threat)))
+    assert [(f.cve, f.cvss) for f in found] == [("CVE-2099-0001", None)]
+    assert found.without_severity == 1
+
+
+def test_openvas_log_severity_zero_without_threat_is_a_normal_zero():
+    found = parse_openvas(_openvas_doc(_openvas_result("a", "CVE-2099-0001", "0.0")))
+    assert found[0].cvss == 0.0 and found.without_severity == 0
+
+
+@pytest.mark.parametrize("severity,threat", [("-1", None), ("-1.0", None), ("-1.0", "False Positive"), ("5.0", "false positive")])
+def test_openvas_false_positive_is_skipped_and_counted(tmp_path, capsys, severity, threat):
+    body = _openvas_doc(
+        _openvas_result("a", "CVE-2099-0001", "9.1", "High"),
+        _openvas_result("a", "CVE-2099-0002", severity, threat),
+    )
+    found = parse_openvas(body)
+    assert [f.cve for f in found] == ["CVE-2099-0001"]
+    assert found.skipped_false_positive == 1
+    f = _write(tmp_path, "o.xml", body)
+    assert _cli(tmp_path, "--openvas", str(f)) == 0
+    assert "1 false-positive results skipped" in capsys.readouterr().err
+
+
+def test_openvas_threat_text_wins_over_severity(tmp_path):
+    # threat High with severity -1 is not a false positive: -1 is then out of range -> error.
+    with pytest.raises(ValueError):
+        parse_openvas(_openvas_doc(_openvas_result("a", "CVE-2099-0001", "-1.0", "High")))
+
+
+@pytest.mark.parametrize("severity", ["-5", "-0.5", "-4"])
+def test_openvas_minus_five_and_other_negatives_exit_2(tmp_path, capsys, severity):
+    f = _write(tmp_path, "o.xml", _openvas_doc(_openvas_result("a", "CVE-2099-0001", severity, "High")))
+    _assert_clean_exit_2(_cli(tmp_path, "--openvas", str(f)), capsys, "cvss")
+
+
+def test_openvas_no_special_results_prints_no_note(tmp_path, capsys):
     f = _write(tmp_path, "o.xml", _openvas("9.1"))
     assert _cli(tmp_path, "--openvas", str(f)) == 0
     assert capsys.readouterr().err == ""
 
 
-@pytest.mark.parametrize("severity", ["-1", "-1.0"])
-def test_openvas_severity_minus_one_is_skipped_not_an_error(tmp_path, capsys, severity):
-    f = _write(tmp_path, "o.xml", _openvas(severity))
-    assert _cli(tmp_path, "--openvas", str(f)) == 0
-    captured = capsys.readouterr()
-    assert json.loads(captured.out)["items"] == []
-    assert "1 log-level results skipped" in captured.err
+def test_csv_invalid_low_priority_cvss_exits_2_even_if_v3_valid(tmp_path, capsys):
+    # v3 is valid, v2 is invalid: every present CVSS column is validated.
+    f = _write(tmp_path, "f.csv", "cve,asset,cvss3,cvss_base_score\nCVE-2099-0001,a,9.8,11\n")
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(f)), capsys, "cvss")
+    g = _write(tmp_path, "g.csv", "cvss_base_score,cvss3,asset,cve\nhigh,9.8,a,CVE-2099-0001\n")
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(g)), capsys, "cvss")
+    h = _write(tmp_path, "h.csv", "cve,asset,cvss3,cvss\nCVE-2099-0001,a,9.8,nan\n")
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(h)), capsys, "cvss")
 
 
-@pytest.mark.parametrize("severity", ["-0.5", "-2", "-1.5", "-0.1"])
-def test_openvas_other_negative_severity_still_exits_2(tmp_path, capsys, severity):
-    f = _write(tmp_path, "o.xml", _openvas(severity))
-    _assert_clean_exit_2(_cli(tmp_path, "--openvas", str(f)), capsys, "cvss")
+def test_csv_blank_low_priority_cvss_is_fine_when_v3_valid():
+    assert parse_csv("cve,asset,cvss3,cvss_base_score\nCVE-2099-0001,a,9.8,\n")[0].cvss == 9.8

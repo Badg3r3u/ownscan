@@ -13,6 +13,7 @@ Findings with no CVE id are skipped (there is nothing to dedupe or enrich on).
 from __future__ import annotations
 
 import csv
+import re
 import io
 import json
 import xml.etree.ElementTree as ET
@@ -20,7 +21,6 @@ import xml.etree.ElementTree as ET
 from ownscan.triage.models import (
     InputError,
     RawFinding,
-    _NUMBER_RE,
     parse_cvss_text,
     require_list,
     require_object,
@@ -73,45 +73,75 @@ def parse_nessus(text: str) -> list[RawFinding]:
 
 
 class Findings(list):
-    """Parser result: a list of RawFinding plus a count of skipped log-level results."""
+    """Parser result: a list of RawFinding plus counts of special OpenVAS results."""
 
-    skipped_logs: int = 0
+    skipped_no_cve: int = 0
+    skipped_false_positive: int = 0
+    without_severity: int = 0
 
 
-def _is_openvas_log(result: ET.Element) -> bool:
-    """OpenVAS log-level result: <threat> is 'Log' (any case) or <severity> is exactly -1."""
-    if _text(result.find("threat")).lower() == "log":
-        return True
-    severity = _text(result.find("severity"))
-    if not severity or not _NUMBER_RE.fullmatch(severity):
-        return False
-    return float(severity) == -1.0
+# GVM severity markers (gvmd src/manage_utils.h): LOG 0.0, FP -1.0, ERROR -3.0,
+# MISSING -99.0. DEBUG -2.0 was removed in GVM 21.04 but may appear in old exports.
+OPENVAS_FP = -1.0
+OPENVAS_NO_SEVERITY = (-2.0, -3.0, -99.0)
+_NO_SEVERITY_THREATS = frozenset({"log", "debug", "error"})
+_SIGNED_NUMBER_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+
+
+def _openvas_severity_number(text: str) -> float | None:
+    if text and _SIGNED_NUMBER_RE.fullmatch(text):
+        return float(text)
+    return None
 
 
 def parse_openvas(text: str) -> Findings:
     root = _parse_xml(text)
     out = Findings()
     for n, result in enumerate(root.iter("result"), 1):
-        if _is_openvas_log(result):
-            out.skipped_logs += 1
-            continue
-        host = result.find("host")
-        # GVM puts the address in the text and may nest an <asset> element.
-        asset = (host.text or "").strip() if host is not None else ""
-        if not asset:
-            continue
-        cvss = None
-        for tag in ("severity", "nvt/cvss_base"):
-            text = _text(result.find(tag))
-            if text:
-                cvss = parse_cvss_text(text, f"openvas result #{n} <{tag}>")
-                break
         cves: list[str] = []
         for ref in result.findall("nvt/refs/ref"):
             if (ref.get("type") or "").lower() == "cve":
                 cves.extend(split_cves(ref.get("id") or ""))
         cves.extend(split_cves(_text(result.find("nvt/cve"))))
-        for cve in dict.fromkeys(cves):
+        cves = list(dict.fromkeys(cves))
+        if not cves:  # nothing to dedupe or enrich on; skip before looking at CVSS
+            out.skipped_no_cve += 1
+            continue
+
+        threat = _text(result.find("threat")).lower()
+        severity_text = _text(result.find("severity"))
+        marker = _openvas_severity_number(severity_text)
+        if threat == "false positive" or (not threat and marker == OPENVAS_FP):
+            out.skipped_false_positive += 1
+            continue
+
+        host = result.find("host")
+        # GVM puts the address in the text and may nest an <asset> element.
+        asset = (host.text or "").strip() if host is not None else ""
+        if not asset:
+            continue
+
+        if threat in _NO_SEVERITY_THREATS or (not threat and marker in OPENVAS_NO_SEVERITY):
+            # Log/Debug/Error carry no vulnerability severity: keep the CVE, CVSS unknown.
+            out.without_severity += 1
+            for cve in cves:
+                out.append(RawFinding(cve, asset, None, "openvas"))
+            continue
+
+        cvss = None
+        if severity_text:
+            # Signed text is only valid for the markers handled above.
+            if severity_text[:1] in "+-":
+                raise InputError(
+                    f"openvas result #{n} <severity>: cvss must be a number between 0 and 10, "
+                    f"got {severity_text!r}"
+                )
+            cvss = parse_cvss_text(severity_text, f"openvas result #{n} <severity>")
+        if cvss is None:
+            base = _text(result.find("nvt/cvss_base"))
+            if base:
+                cvss = parse_cvss_text(base, f"openvas result #{n} <nvt/cvss_base>")
+        for cve in cves:
             out.append(RawFinding(cve, asset, cvss, "openvas"))
     return out
 
@@ -171,8 +201,15 @@ def _csv_cvss(row: dict, line: int) -> float | None:
     """Pick the CVSS value by CSV_CVSS_PRIORITY.
 
     A present but blank column falls through to the next group; a present but
-    invalid value raises InputError with no fallback (same as Nessus).
+    invalid value raises InputError with no fallback (same as Nessus). Every
+    present, non-blank CVSS column is validated, whatever its priority.
     """
+    # Validate every present CVSS column first: an invalid value anywhere is an
+    # error, even if a higher-priority column holds a valid score. Blank is fine.
+    for group in CSV_CVSS_PRIORITY:
+        for key in group:
+            if row.get(key):
+                parse_cvss_text(row[key], f"CSV line {line} column {key!r}")
     for group in CSV_CVSS_PRIORITY:
         for key in group:
             if row.get(key):
