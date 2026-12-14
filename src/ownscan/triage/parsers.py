@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 from ownscan.triage.models import (
     InputError,
     RawFinding,
+    _NUMBER_RE,
     parse_cvss_text,
     require_list,
     require_object,
@@ -71,10 +72,29 @@ def parse_nessus(text: str) -> list[RawFinding]:
     return out
 
 
-def parse_openvas(text: str) -> list[RawFinding]:
+class Findings(list):
+    """Parser result: a list of RawFinding plus a count of skipped log-level results."""
+
+    skipped_logs: int = 0
+
+
+def _is_openvas_log(result: ET.Element) -> bool:
+    """OpenVAS log-level result: <threat> is 'Log' (any case) or <severity> is exactly -1."""
+    if _text(result.find("threat")).lower() == "log":
+        return True
+    severity = _text(result.find("severity"))
+    if not severity or not _NUMBER_RE.fullmatch(severity):
+        return False
+    return float(severity) == -1.0
+
+
+def parse_openvas(text: str) -> Findings:
     root = _parse_xml(text)
-    out: list[RawFinding] = []
+    out = Findings()
     for n, result in enumerate(root.iter("result"), 1):
+        if _is_openvas_log(result):
+            out.skipped_logs += 1
+            continue
         host = result.find("host")
         # GVM puts the address in the text and may nest an <asset> element.
         asset = (host.text or "").strip() if host is not None else ""
@@ -139,16 +159,33 @@ def _csv_rows(text: str):
         yield reader.line_num, raw
 
 
+# CVSS column priority, independent of header order: v3, then plain cvss, then v2.
+CSV_CVSS_PRIORITY = (
+    ("cvss3", "cvss_v3", "cvss3_base_score", "cvss v3.0 base score"),  # v3
+    ("cvss", "cvss_score"),  # plain
+    ("cvss_base_score", "cvss2", "cvss_v2", "cvss2_base_score", "cvss v2.0 base score"),  # v2
+)
+
+
+def _csv_cvss(row: dict, line: int) -> float | None:
+    """Pick the CVSS value by CSV_CVSS_PRIORITY.
+
+    A present but blank column falls through to the next group; a present but
+    invalid value raises InputError with no fallback (same as Nessus).
+    """
+    for group in CSV_CVSS_PRIORITY:
+        for key in group:
+            if row.get(key):
+                return parse_cvss_text(row[key], f"CSV line {line} column {key!r}")
+    return None
+
+
 def parse_csv(text: str) -> list[RawFinding]:
     out: list[RawFinding] = []
     for line, raw in _csv_rows(text):
         row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
         asset = row.get("asset") or row.get("host") or row.get("ip") or ""
-        cvss = None
-        for key in ("cvss", "cvss_score", "cvss_base_score", "cvss v3.0 base score"):
-            if row.get(key):  # empty cell = unknown; try the next CVSS column
-                cvss = parse_cvss_text(row[key], f"CSV line {line} column {key!r}")
-                break
+        cvss = _csv_cvss(row, line)
         if not asset:
             continue
         for cve in split_cves(row.get("cve", "")):

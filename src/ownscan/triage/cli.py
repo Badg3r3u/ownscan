@@ -119,7 +119,14 @@ def main(argv: list[str] | None = None) -> int:
         for source, parse in PARSERS.items():
             for path in getattr(args, source):
                 with _input_file(path):
-                    findings.extend(parse(path.read_text(encoding="utf-8-sig")))
+                    parsed = parse(path.read_text(encoding="utf-8-sig"))
+                    findings.extend(parsed)
+                    skipped = getattr(parsed, "skipped_logs", 0)
+                    if skipped:
+                        print(
+                            f"ownscan-triage: {path}: {skipped} log-level results skipped",
+                            file=sys.stderr,
+                        )
         assets = load_assets(args.assets)
         enrichment = load_enrichment(args.enrichment, args.kev)
     except INPUT_ERRORS as exc:

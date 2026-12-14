@@ -645,7 +645,7 @@ def test_nessus_cvss_valid_and_fallback():
     assert parse_nessus(_nessus(""))[0].cvss is None
 
 
-@pytest.mark.parametrize("bad", ["high", "nan", "inf", "-inf", "11", "-5", "-1", "true"])
+@pytest.mark.parametrize("bad", ["high", "nan", "inf", "-inf", "11", "-5", "-2", "-0.5", "true"])
 def test_openvas_cvss_invalid_exits_2(tmp_path, capsys, bad):
     f = _write(tmp_path, "o.xml", _openvas(bad))
     _assert_clean_exit_2(_cli(tmp_path, "--openvas", str(f)), capsys, "cvss")
@@ -720,3 +720,84 @@ def test_csv_header_only_with_cve_column_is_fine(tmp_path, capsys):
     f = _write(tmp_path, "f.csv", "cve,asset,cvss\n")
     assert _cli(tmp_path, "--csv", str(f)) == 0
     assert json.loads(capsys.readouterr().out)["items"] == []
+
+
+# --- CSV CVSS column priority ------------------------------------------------
+
+
+def test_csv_cvss_priority_is_independent_of_header_order():
+    forward = parse_csv("cve,asset,cvss3,cvss,cvss_base_score\nCVE-2099-0001,a,9.8,5.0,4.0\n")
+    reversed_ = parse_csv("cvss_base_score,cvss,cvss3,asset,cve\n4.0,5.0,9.8,a,CVE-2099-0001\n")
+    assert forward[0].cvss == 9.8  # v3 wins over plain cvss and v2
+    assert reversed_[0].cvss == 9.8
+
+
+def test_csv_cvss_plain_beats_v2_regardless_of_header_order():
+    assert parse_csv("cvss_base_score,cvss,asset,cve\n4.0,5.0,a,CVE-2099-0001\n")[0].cvss == 5.0
+    assert parse_csv("cvss v2.0 base score,cvss v3.0 base score,asset,cve\n4.0,9.1,a,CVE-2099-0001\n")[0].cvss == 9.1
+
+
+def test_csv_blank_v3_falls_through_to_plain_then_v2():
+    assert parse_csv("cve,asset,cvss3,cvss,cvss_base_score\nCVE-2099-0001,a,,5.0,4.0\n")[0].cvss == 5.0
+    assert parse_csv("cve,asset,cvss3,cvss,cvss_base_score\nCVE-2099-0001,a,, ,4.0\n")[0].cvss == 4.0
+    assert parse_csv("cve,asset,cvss3,cvss,cvss_base_score\nCVE-2099-0001,a,,,\n")[0].cvss is None
+
+
+@pytest.mark.parametrize("bad", ["high", "11", "-5", "nan", "inf"])
+def test_csv_invalid_v3_exits_2_without_fallback(tmp_path, capsys, bad):
+    f = _write(tmp_path, "f.csv", "cve,asset,cvss3,cvss\nCVE-2099-0001,a,%s,5.0\n" % bad)
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(f)), capsys, "cvss")
+    g = _write(tmp_path, "g.csv", "cvss,cvss3,asset,cve\n5.0,%s,a,CVE-2099-0001\n" % bad)
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(g)), capsys, "cvss")
+
+
+# --- OpenVAS log-level results are skipped -----------------------------------
+
+
+def _openvas_result(host: str, cve: str, severity: str, threat: str | None = None) -> str:
+    threat_xml = "" if threat is None else "<threat>%s</threat>" % threat
+    return (
+        "<result><host>%s</host><severity>%s</severity>%s"
+        '<nvt><refs><ref type="cve" id="%s"/></refs></nvt></result>' % (host, severity, threat_xml, cve)
+    )
+
+
+def test_openvas_log_level_results_are_skipped_and_counted(tmp_path, capsys):
+    body = "<report><results>" + "".join([
+        _openvas_result("a", "CVE-2099-0001", "9.1", "High"),
+        _openvas_result("a", "CVE-2099-0002", "0.0", "Log"),  # threat Log
+        _openvas_result("a", "CVE-2099-0003", "-1"),  # severity -1
+        _openvas_result("a", "CVE-2099-0004", "-1.0", "log"),  # both
+        _openvas_result("a", "CVE-2099-0005", "5.0", "Medium"),
+        _openvas_result("a", "CVE-2099-0006", "0.0", "LOG"),
+    ]) + "</results></report>"
+    found = parse_openvas(body)
+    assert [(f.cve, f.cvss) for f in found] == [("CVE-2099-0001", 9.1), ("CVE-2099-0005", 5.0)]
+    assert found.skipped_logs == 4
+
+    f = _write(tmp_path, "o.xml", body)
+    assert _cli(tmp_path, "--openvas", str(f)) == 0
+    captured = capsys.readouterr()
+    assert captured.err.strip() == "ownscan-triage: %s: 4 log-level results skipped" % f
+    assert [i["cve"] for i in json.loads(captured.out)["items"]] == ["CVE-2099-0001", "CVE-2099-0005"]
+
+
+def test_openvas_no_log_results_prints_no_note(tmp_path, capsys):
+    f = _write(tmp_path, "o.xml", _openvas("9.1"))
+    assert _cli(tmp_path, "--openvas", str(f)) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("severity", ["-1", "-1.0"])
+def test_openvas_severity_minus_one_is_skipped_not_an_error(tmp_path, capsys, severity):
+    f = _write(tmp_path, "o.xml", _openvas(severity))
+    assert _cli(tmp_path, "--openvas", str(f)) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["items"] == []
+    assert "1 log-level results skipped" in captured.err
+
+
+@pytest.mark.parametrize("severity", ["-0.5", "-2", "-1.5", "-0.1"])
+def test_openvas_other_negative_severity_still_exits_2(tmp_path, capsys, severity):
+    f = _write(tmp_path, "o.xml", _openvas(severity))
+    _assert_clean_exit_2(_cli(tmp_path, "--openvas", str(f)), capsys, "cvss")
