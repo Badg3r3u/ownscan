@@ -81,9 +81,10 @@ class Findings(list):
 
 
 # GVM severity markers (gvmd src/manage_utils.h): LOG 0.0, FP -1.0, ERROR -3.0,
-# MISSING -99.0. DEBUG -2.0 was removed in GVM 21.04 but may appear in old exports.
+# MISSING -99.0, UNDEFINED -98.0. The old DEBUG -2.0 is no longer a gvmd constant,
+# so -2 with no threat text is an error; a "Debug" threat is still no-severity.
 OPENVAS_FP = -1.0
-OPENVAS_NO_SEVERITY = (-2.0, -3.0, -99.0)
+OPENVAS_NO_SEVERITY = (-3.0, -98.0, -99.0)
 _NO_SEVERITY_THREATS = frozenset({"log", "debug", "error"})
 _SIGNED_NUMBER_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 
@@ -191,9 +192,9 @@ def _csv_rows(text: str):
 
 # CVSS column priority, independent of header order: v3, then plain cvss, then v2.
 CSV_CVSS_PRIORITY = (
-    ("cvss3", "cvss_v3", "cvss3_base_score", "cvss v3.0 base score"),  # v3
+    ("cvss3", "cvss_v3", "cvss3_base_score", "cvss v3.0 base score", "cvss v3"),  # v3
     ("cvss", "cvss_score"),  # plain
-    ("cvss_base_score", "cvss2", "cvss_v2", "cvss2_base_score", "cvss v2.0 base score"),  # v2
+    ("cvss_base_score", "cvss2", "cvss_v2", "cvss2_base_score", "cvss v2.0 base score", "cvss v2"),  # v2
 )
 
 

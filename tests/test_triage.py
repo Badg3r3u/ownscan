@@ -806,7 +806,7 @@ def test_openvas_log_threat_row_with_kev_cve_is_kept_with_null_cvss(tmp_path, ca
     assert item["priority"] in {"P1", "P2"}
 
 
-@pytest.mark.parametrize("severity,threat", [("-99", None), ("-99.0", None), ("-3.0", None), ("-2.0", None), ("0.0", "Debug"), ("0.0", "Error")])
+@pytest.mark.parametrize("severity,threat", [("-99", None), ("-99.0", None), ("-3.0", None), ("-98", None), ("-98.0", None), ("0.0", "Debug"), ("0.0", "Error")])
 def test_openvas_missing_debug_error_severity_becomes_null_and_is_kept(severity, threat):
     found = parse_openvas(_openvas_doc(_openvas_result("a", "CVE-2099-0001", severity, threat)))
     assert [(f.cve, f.cvss) for f in found] == [("CVE-2099-0001", None)]
@@ -862,3 +862,72 @@ def test_csv_invalid_low_priority_cvss_exits_2_even_if_v3_valid(tmp_path, capsys
 
 def test_csv_blank_low_priority_cvss_is_fine_when_v3_valid():
     assert parse_csv("cve,asset,cvss3,cvss_base_score\nCVE-2099-0001,a,9.8,\n")[0].cvss == 9.8
+
+
+@pytest.mark.parametrize("severity", ["-2", "-2.0"])
+def test_openvas_severity_minus_two_without_threat_exits_2(tmp_path, capsys, severity):
+    f = _write(tmp_path, "o.xml", _openvas_doc(_openvas_result("a", "CVE-2099-0001", severity)))
+    _assert_clean_exit_2(_cli(tmp_path, "--openvas", str(f)), capsys, "cvss")
+
+
+def test_openvas_debug_threat_is_still_kept_as_no_severity():
+    found = parse_openvas(_openvas_doc(_openvas_result("a", "CVE-2099-0001", "-2.0", "Debug")))
+    assert [(f.cve, f.cvss) for f in found] == [("CVE-2099-0001", None)]
+
+
+def _kev_cli(tmp_path: Path, body: str):
+    f = _write(tmp_path, "o.xml", body)
+    code = main([
+        "--openvas", str(f),
+        "--assets", str(FX / "assets.json"),
+        "--enrichment", str(FX / "enrichment.json"),
+    ])
+    return f, code
+
+
+@pytest.mark.parametrize("threat", [None, "False Positive"])
+def test_openvas_false_positive_with_kev_cve_is_skipped_and_counted(tmp_path, capsys, threat):
+    body = _openvas_doc(_openvas_result("vpn.example", "CVE-2024-3400", "-1.0", threat))
+    found = parse_openvas(body)
+    assert list(found) == [] and found.skipped_false_positive == 1
+    f, code = _kev_cli(tmp_path, body)
+    assert code == 0
+    captured = capsys.readouterr()
+    assert [i for i in json.loads(captured.out)["items"] if i["cve"] == "CVE-2024-3400"] == []
+    assert "1 false-positive results skipped" in captured.err
+
+
+def test_openvas_minus_99_with_kev_cve_is_kept_and_prioritized(tmp_path, capsys):
+    body = _openvas_doc(_openvas_result("vpn.example", "CVE-2024-3400", "-99.0"))
+    f, code = _kev_cli(tmp_path, body)
+    assert code == 0
+    captured = capsys.readouterr()
+    items = json.loads(captured.out)["items"]
+    assert len(items) == 1
+    assert items[0]["cve"] == "CVE-2024-3400" and items[0]["kev"] is True
+    assert items[0]["cvss"] is None
+    assert items[0]["priority"] in {"P1", "P2"}
+    assert "1 results without a severity" in captured.err
+
+
+@pytest.mark.parametrize("severity", ["-98", "-98.0"])
+def test_openvas_minus_98_with_cve_is_kept_with_null_cvss(severity):
+    found = parse_openvas(_openvas_doc(_openvas_result("a", "CVE-2099-0001", severity)))
+    assert [(f.cve, f.cvss) for f in found] == [("CVE-2099-0001", None)]
+    assert found.without_severity == 1
+
+
+@pytest.mark.parametrize("header", ["CVSS v2", "cvss v2", "Cvss V2"])
+def test_csv_invalid_value_under_cvss_v2_header_exits_2(tmp_path, capsys, header):
+    f = _write(tmp_path, "f.csv", "cve,asset,%s\nCVE-2099-0001,a,11\n" % header)
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(f)), capsys, "cvss")
+    # also validated when a higher-priority column holds a valid score
+    g = _write(tmp_path, "g.csv", "cve,asset,cvss,%s\nCVE-2099-0001,a,5.0,high\n" % header)
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(g)), capsys, "cvss")
+
+
+def test_csv_cvss_v3_and_v2_headers_follow_priority():
+    assert parse_csv("cve,asset,CVSS v2,CVSS v3\nCVE-2099-0001,a,4.0,9.8\n")[0].cvss == 9.8
+    assert parse_csv("cve,asset,CVSS v2\nCVE-2099-0001,a,4.0\n")[0].cvss == 4.0
+    with pytest.raises(ValueError):
+        parse_csv("cve,asset,CVSS v3\nCVE-2099-0001,a,nan\n")
