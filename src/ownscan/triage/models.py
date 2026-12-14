@@ -34,6 +34,36 @@ def validate_epss(value: object, where: str) -> float | None:
     return float(value)
 
 
+_NUMBER_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def validate_cvss_number(value: object, where: str) -> float | None:
+    """JSON CVSS: None (unknown) or a real finite number in [0, 10]. No strings or bools."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InputError(f"{where}: cvss must be a number between 0 and 10, got {value!r}")
+    if not math.isfinite(value) or not 0.0 <= value <= 10.0:
+        raise InputError(f"{where}: cvss must be a finite number between 0 and 10, got {value!r}")
+    return float(value)
+
+
+def parse_cvss_text(value: str | None, where: str) -> float | None:
+    """CSV/XML CVSS: empty/absent is unknown; otherwise a plain decimal literal in [0, 10].
+
+    Strict: no 'nan'/'inf', no hex, no underscores, no thousands separators.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    if not _NUMBER_RE.fullmatch(text):
+        raise InputError(f"{where}: cvss must be a number between 0 and 10, got {text!r}")
+    score = float(text)
+    if not math.isfinite(score) or not 0.0 <= score <= 10.0:
+        raise InputError(f"{where}: cvss must be a finite number between 0 and 10, got {text!r}")
+    return score
+
+
 def require_object(value: object, where: str) -> dict:
     if not isinstance(value, dict):
         raise InputError(f"{where}: expected a JSON object, got {type(value).__name__}")
@@ -86,7 +116,11 @@ class AssetInfo:
         aliases = require_list(data.get("aliases", []), f"{where}: aliases")
         return cls(
             id=asset_id,
-            authorized=data.get("authorized") is True,
+            authorized=(
+                require_bool(data["authorized"], f"{where}: authorized")
+                if "authorized" in data
+                else False
+            ),
             criticality=criticality,
             internet_facing=flag or exposure in INTERNET_EXPOSURES,
             owner=data.get("owner"),

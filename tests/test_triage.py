@@ -131,8 +131,10 @@ def test_empty_asset_list_authorizes_nothing():
 
 
 def test_authorized_must_be_explicit_true():
-    assert AssetInfo.from_dict({"id": "x", "authorized": "yes"}).authorized is False
+    # Absent defaults to not authorized; a non-boolean is now an error (see blocker tests below).
     assert AssetInfo.from_dict({"id": "x"}).authorized is False
+    assert AssetInfo.from_dict({"id": "x", "authorized": False}).authorized is False
+    assert AssetInfo.from_dict({"id": "x", "authorized": True}).authorized is True
 
 
 # --- scoring ---------------------------------------------------------------
@@ -556,3 +558,126 @@ def test_priority_thresholds_use_rounded_score(edge, label):
     epss = (edge - 40.0 * 0.0 - 0.0041) / 30.0  # criticality low, cvss 0 -> total = edge - 0.0041
     s = scoring.score_finding(0.0, epss, False, "low", False)
     assert s.score == edge and s.priority == label
+
+
+# --- CVSS strict validation (0-10) -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ['"9.8"', '"high"', "NaN", "Infinity", "-Infinity", "11", "-5", "true", "false", "[]", "{}"],
+    ids=["str-9.8", "str-word", "NaN", "inf", "-inf", "11", "-5", "true", "false", "list", "object"],
+)
+def test_ownscan_json_cvss_must_be_number_0_to_10(tmp_path, capsys, literal):
+    f = _write(tmp_path, "o.json", '[{"cve": "CVE-2099-0001", "asset": "a", "cvss": %s}]' % literal)
+    _assert_clean_exit_2(_cli(tmp_path, "--ownscan", str(f)), capsys, "cvss")
+
+
+@pytest.mark.parametrize("literal,expected", [("0", 0.0), ("10", 10.0), ("9.8", 9.8), ("null", None)])
+def test_ownscan_json_cvss_valid_values(tmp_path, literal, expected):
+    f = _write(tmp_path, "o.json", '[{"cve": "CVE-2099-0001", "asset": "a", "cvss": %s}]' % literal)
+    assert parse_ownscan_json(f.read_text())[0].cvss == expected
+
+
+def test_ownscan_json_cvss_absent_is_null():
+    assert parse_ownscan_json('[{"cve": "CVE-2099-0001", "asset": "a"}]')[0].cvss is None
+
+
+@pytest.mark.parametrize(
+    "cell",
+    ["high", "nan", "inf", "-inf", "Infinity", "11", "-5", "10.1", "true", "9,8", "1_0", "0x5", "9.8.1"],
+)
+def test_csv_cvss_invalid_exits_2(tmp_path, capsys, cell):
+    f = _write(tmp_path, "f.csv", 'cve,asset,cvss\nCVE-2099-0001,a,"%s"\n' % cell)
+    _assert_clean_exit_2(_cli(tmp_path, "--csv", str(f)), capsys, "cvss")
+
+
+@pytest.mark.parametrize(
+    "cell,expected",
+    [("9.8", 9.8), ("7", 7.0), ("0", 0.0), ("10", 10.0), ("10.0", 10.0), (".5", 0.5), ("1e1", 10.0), ("", None)],
+)
+def test_csv_cvss_numeric_literal_parsed_strictly(cell, expected):
+    found = parse_csv('cve,asset,cvss\nCVE-2099-0001,a,"%s"\n' % cell)
+    assert found[0].cvss == expected
+
+
+def test_csv_without_cvss_column_is_null():
+    assert parse_csv("cve,asset\nCVE-2099-0001,a\n")[0].cvss is None
+
+
+def _nessus(score_xml: str) -> str:
+    return (
+        '<NessusClientData_v2><Report name="r"><ReportHost name="a"><ReportItem port="1">'
+        "<cve>CVE-2099-0001</cve>%s</ReportItem></ReportHost></Report></NessusClientData_v2>" % score_xml
+    )
+
+
+def _openvas(score: str, tag: str = "severity") -> str:
+    return (
+        "<report><results><result><host>a</host><%s>%s</%s>"
+        '<nvt><refs><ref type="cve" id="CVE-2099-0001"/></refs></nvt></result></results></report>'
+        % (tag, score, tag)
+    )
+
+
+@pytest.mark.parametrize("bad", ["high", "nan", "inf", "-inf", "11", "-5", "10.5", "true", "9,8"])
+def test_nessus_cvss_invalid_exits_2(tmp_path, capsys, bad):
+    f = _write(tmp_path, "n.nessus", _nessus("<cvss3_base_score>%s</cvss3_base_score>" % bad))
+    _assert_clean_exit_2(_cli(tmp_path, "--nessus", str(f)), capsys, "cvss")
+    g = _write(tmp_path, "n2.nessus", _nessus("<cvss_base_score>%s</cvss_base_score>" % bad))
+    _assert_clean_exit_2(_cli(tmp_path, "--nessus", str(g)), capsys, "cvss")
+
+
+def test_nessus_bad_cvss3_is_not_hidden_by_valid_cvss2(tmp_path, capsys):
+    f = _write(
+        tmp_path, "n.nessus",
+        _nessus("<cvss3_base_score>11</cvss3_base_score><cvss_base_score>7.0</cvss_base_score>"),
+    )
+    _assert_clean_exit_2(_cli(tmp_path, "--nessus", str(f)), capsys, "cvss")
+
+
+def test_nessus_cvss_valid_and_fallback():
+    assert parse_nessus(_nessus("<cvss3_base_score>9.4</cvss3_base_score>"))[0].cvss == 9.4
+    assert parse_nessus(_nessus("<cvss_base_score>7.0</cvss_base_score>"))[0].cvss == 7.0
+    # empty v3 element counts as absent, so v2 is used
+    both = "<cvss3_base_score></cvss3_base_score><cvss_base_score>7.0</cvss_base_score>"
+    assert parse_nessus(_nessus(both))[0].cvss == 7.0
+    assert parse_nessus(_nessus(""))[0].cvss is None
+
+
+@pytest.mark.parametrize("bad", ["high", "nan", "inf", "-inf", "11", "-5", "-1", "true"])
+def test_openvas_cvss_invalid_exits_2(tmp_path, capsys, bad):
+    f = _write(tmp_path, "o.xml", _openvas(bad))
+    _assert_clean_exit_2(_cli(tmp_path, "--openvas", str(f)), capsys, "cvss")
+    g = _write(tmp_path, "o2.xml", _openvas(bad, "cvss_base").replace("<cvss_base>", "<nvt><cvss_base>").replace("</cvss_base>", "</cvss_base></nvt>"))
+    assert main(["--assets", str(_write(tmp_path, "a2.json", '[{"id":"a","authorized":true}]')), "--openvas", str(g)]) == 2
+
+
+def test_openvas_cvss_valid_and_missing():
+    assert parse_openvas(_openvas("9.1"))[0].cvss == 9.1
+    assert parse_openvas(_openvas(""))[0].cvss is None
+
+
+# --- authorized must be a real JSON boolean ----------------------------------
+
+
+@pytest.mark.parametrize("literal", ['"true"', '"false"', '"yes"', "1", "0", "null", "[]", "{}"])
+def test_authorized_must_be_real_json_boolean(tmp_path, capsys, literal):
+    f = _write(tmp_path, "a.json", '[{"id": "a", "authorized": %s}]' % literal)
+    _assert_clean_exit_2(main(["--assets", str(f)]), capsys, "authorized")
+
+
+def test_authorized_string_true_does_not_authorize(tmp_path, capsys):
+    f = _write(tmp_path, "a.json", '[{"id": "a", "authorized": "true"}]')
+    with pytest.raises(ValueError):
+        AssetInfo.from_dict({"id": "a", "authorized": "true"})
+    _assert_clean_exit_2(main(["--assets", str(f)]), capsys, "authorized")
+
+
+def test_authorized_absent_defaults_to_not_authorized(tmp_path, capsys):
+    assets = _write(tmp_path, "a.json", '[{"id": "a"}]')
+    csvf = _write(tmp_path, "f.csv", "cve,asset,cvss\nCVE-2099-0001,a,5.0\n")
+    assert main(["--assets", str(assets), "--csv", str(csvf)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["items"] == []  # not authorized, so the finding is dropped
+    assert "a" in out["notes"]

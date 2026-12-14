@@ -20,10 +20,11 @@ import xml.etree.ElementTree as ET
 from ownscan.triage.models import (
     InputError,
     RawFinding,
-    parse_cvss,
+    parse_cvss_text,
     require_list,
     require_object,
     split_cves,
+    validate_cvss_number,
 )
 
 SOURCES = ("nessus", "openvas", "ownscan", "csv")
@@ -44,17 +45,24 @@ def _text(node: ET.Element | None) -> str:
     return (node.text or "").strip() if node is not None else ""
 
 
+def _nessus_cvss(item: ET.Element, where: str) -> float | None:
+    """CVSS v3 if present, else v2. An empty element counts as absent."""
+    for tag in ("cvss3_base_score", "cvss_base_score"):
+        text = _text(item.find(tag))
+        if text:
+            return parse_cvss_text(text, f"{where} <{tag}>")
+    return None
+
+
 def parse_nessus(text: str) -> list[RawFinding]:
     root = _parse_xml(text)
     out: list[RawFinding] = []
-    for host in root.iter("ReportHost"):
+    for h, host in enumerate(root.iter("ReportHost"), 1):
         asset = (host.get("name") or "").strip()
         if not asset:
             continue
-        for item in host.iter("ReportItem"):
-            cvss = parse_cvss(_text(item.find("cvss3_base_score")))
-            if cvss is None:
-                cvss = parse_cvss(_text(item.find("cvss_base_score")))
+        for i, item in enumerate(host.iter("ReportItem"), 1):
+            cvss = _nessus_cvss(item, f"nessus host #{h} item #{i}")
             cves: list[str] = []
             for node in item.findall("cve"):
                 cves.extend(split_cves(_text(node)))
@@ -66,15 +74,18 @@ def parse_nessus(text: str) -> list[RawFinding]:
 def parse_openvas(text: str) -> list[RawFinding]:
     root = _parse_xml(text)
     out: list[RawFinding] = []
-    for result in root.iter("result"):
+    for n, result in enumerate(root.iter("result"), 1):
         host = result.find("host")
         # GVM puts the address in the text and may nest an <asset> element.
         asset = (host.text or "").strip() if host is not None else ""
         if not asset:
             continue
-        cvss = parse_cvss(_text(result.find("severity")))
-        if cvss is None:
-            cvss = parse_cvss(_text(result.find("nvt/cvss_base")))
+        cvss = None
+        for tag in ("severity", "nvt/cvss_base"):
+            text = _text(result.find(tag))
+            if text:
+                cvss = parse_cvss_text(text, f"openvas result #{n} <{tag}>")
+                break
         cves: list[str] = []
         for ref in result.findall("nvt/refs/ref"):
             if (ref.get("type") or "").lower() == "cve":
@@ -98,7 +109,8 @@ def parse_ownscan_json(text: str) -> list[RawFinding]:
         if not asset:
             continue
         for cve in split_cves(str(row.get("cve", ""))):
-            out.append(RawFinding(cve, asset, parse_cvss(row.get("cvss")), "ownscan"))
+            cvss = validate_cvss_number(row.get("cvss"), f"ownscan JSON finding #{n}")
+            out.append(RawFinding(cve, asset, cvss, "ownscan"))
     return out
 
 
@@ -121,13 +133,13 @@ def _csv_rows(text: str):
 
 def parse_csv(text: str) -> list[RawFinding]:
     out: list[RawFinding] = []
-    for _, raw in _csv_rows(text):
+    for line, raw in _csv_rows(text):
         row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
         asset = row.get("asset") or row.get("host") or row.get("ip") or ""
         cvss = None
         for key in ("cvss", "cvss_score", "cvss_base_score", "cvss v3.0 base score"):
-            cvss = parse_cvss(row.get(key))
-            if cvss is not None:
+            if row.get(key):  # empty cell = unknown; try the next CVSS column
+                cvss = parse_cvss_text(row[key], f"CSV line {line} column {key!r}")
                 break
         if not asset:
             continue
