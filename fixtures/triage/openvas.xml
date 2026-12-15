@@ -1,0 +1,8 @@
+<?xml version="1.0" ?>
+<!-- FIXTURE: example OpenVAS/GVM report, made-up scores -->
+<report><results>
+  <result><host>vpn.example</host><severity>9.1</severity>
+    <nvt><refs><ref type="cve" id="CVE-2024-3400"/><ref type="url" id="https://example.invalid"/></refs></nvt></result>
+  <result><host>hr-db.example</host><severity>6.5</severity>
+    <nvt><cve>CVE-2099-0002</cve></nvt></result>
+</results></report>

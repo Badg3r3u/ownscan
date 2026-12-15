@@ -1,0 +1,52 @@
+{
+  "_comment": "FIXTURE: example asset list, not real systems.",
+  "assets": [
+    {
+      "id": "vpn.example",
+      "aliases": [
+        "203.0.113.10"
+      ],
+      "authorized": true,
+      "criticality": "high",
+      "internet_facing": true,
+      "owner": "netops"
+    },
+    {
+      "id": "web1.example",
+      "aliases": [
+        "203.0.113.20"
+      ],
+      "authorized": true,
+      "criticality": "low",
+      "internet_facing": true,
+      "owner": "webteam"
+    },
+    {
+      "id": "hr-db.example",
+      "aliases": [
+        "10.0.0.5"
+      ],
+      "authorized": true,
+      "criticality": "low",
+      "internet_facing": false,
+      "owner": "hr-it"
+    },
+    {
+      "id": "intranet.example",
+      "aliases": [
+        "10.0.0.6"
+      ],
+      "authorized": true,
+      "criticality": "medium",
+      "exposure": "internal",
+      "owner": "it"
+    },
+    {
+      "id": "thirdparty.example",
+      "authorized": false,
+      "criticality": "high",
+      "internet_facing": true,
+      "owner": "not-ours"
+    }
+  ]
+}

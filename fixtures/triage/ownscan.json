@@ -1,0 +1,15 @@
+{
+  "_comment": "FIXTURE",
+  "findings": [
+    {
+      "cve": "cve-2023-4966",
+      "asset": "203.0.113.10",
+      "cvss": 9.8
+    },
+    {
+      "cve": "CVE-2099-0003",
+      "asset": "intranet.example",
+      "cvss": 6
+    }
+  ]
+}
